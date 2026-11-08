@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=GoBox
+GenericName=Video Player
+GenericName[zh_CN]=视频播放器
+Comment=Local video player built with MyGo and libmpv
+Comment[zh_CN]=基于 MyGo 与 libmpv 的本地视频播放器
+Exec=gobox %F
+Icon=gobox
+Terminal=false
+Categories=AudioVideo;Video;Player;
+Keywords=video;player;movie;mpv;subtitles;
+Keywords[zh_CN]=视频;播放器;电影;字幕;
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/mpeg;video/ogg;video/x-ms-wmv;video/mp2t;
+StartupWMClass=gobox
