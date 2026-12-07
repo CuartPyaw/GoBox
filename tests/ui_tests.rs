@@ -1,0 +1,756 @@
+//! Headless UI integration tests exercising GoBox's `nsh-omarchy` views,
+//! sidebar navigation, search, favorites persistence, play queue, tracks bar,
+//! and mini player without opening an OS window.
+
+use std::{fs, process::Command, sync::Mutex, time::{Duration, Instant}};
+
+use chrono::Utc;
+use gobox::{
+    library::{Library, Media},
+    player_bridge::{active_bridge, active_preview_bridge},
+    state::{LaunchConfig, set_test_config},
+};
+use nsh_core::prelude::{px, size};
+use nsh_engine::EngineConfig;
+use nsh_testing::{Headless, windowed_root};
+
+static UI_LOCK: Mutex<()> = Mutex::new(());
+
+fn start_headless(cfg: LaunchConfig) -> Headless {
+    set_test_config(Some(cfg));
+    let mut engine_cfg = EngineConfig::new(windowed_root::<gobox::App>());
+    engine_cfg.viewport = size(px(1280.0), px(840.0));
+    engine_cfg.environment.os = nsh_core::platform::Os::Linux;
+    engine_cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    engine_cfg.ui_sets = vec![
+        nsh_base::registry(),
+        nsh_omarchy::registry(),
+        gobox::registry(),
+    ];
+    Headless::start(engine_cfg).expect("start headless GoBox")
+}
+
+#[test]
+fn empty_home_sidebar_navigation_and_settings() {
+    let _guard = UI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    let mut app = start_headless(LaunchConfig {
+        data_dir: dir.path().to_path_buf(),
+        initial_paths: Vec::new(),
+        silent: true,
+        enable_mpv: false,
+    });
+
+    app.wait_for("text:这里，还缺一部好片。")
+        .expect("empty home state");
+    assert!(!app.shows("好故事，值得一块好银幕。"));
+    assert!(app.shows("0 个本地视频"));
+    assert!(app.screen().matches("id:add-folder-btn").unwrap());
+    assert!(app.screen().matches("id:open-video-btn").unwrap());
+    assert!(!app.screen().matches("id:empty-add-folder-btn").unwrap());
+    assert!(!app.screen().matches("id:empty-open-video-btn").unwrap());
+
+    app.press("text:收藏").expect("navigate favorites");
+    app.wait_for("text:收藏你想重温的片刻")
+        .expect("empty favorites");
+    assert!(app.screen().matches("id:add-folder-btn").unwrap());
+    assert!(app.screen().matches("id:open-video-btn").unwrap());
+
+    app.press("text:最近播放").expect("navigate recent");
+    app.wait_for("text:播放后，这里会留下足迹")
+        .expect("empty recent");
+    assert!(app.screen().matches("id:add-folder-btn").unwrap());
+    assert!(app.screen().matches("id:open-video-btn").unwrap());
+
+    app.press("text:设置与快捷键").expect("navigate settings");
+    app.wait_for("text:键盘快捷键").expect("shortcuts panel");
+    app.wait(Duration::from_millis(250))
+        .expect("settle sidebar pill glide and page enter animation");
+    let settings_style = app
+        .screen()
+        .view_style("text:键盘快捷键")
+        .expect("read settings heading style")
+        .expect("settings heading present");
+    assert!(
+        settings_style.effective_opacity > 0.98,
+        "page enter animation should settle to full opacity, got {}",
+        settings_style.effective_opacity
+    );
+    assert!(!app.shows("Omarchy 外观联动"));
+    assert!(!app.shows("跟随系统主题"));
+    assert!(!app.shows("Tokyo Night"));
+    assert!(!app.shows("Flexoki Light"));
+    assert!(app.shows("播放与隐私"));
+    assert!(app.shows("space"));
+    assert!(app.shows("esc"));
+}
+
+#[test]
+fn library_cards_search_favorite_queue_player_and_mini_player() {
+    let _guard = UI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let v1 = dir.path().join("星际穿越.mkv");
+    let v2 = dir.path().join("千与千寻.mp4");
+    fs::write(&v1, b"video1").expect("v1");
+    fs::write(&v2, b"video2").expect("v2");
+
+    let lib_path = dir.path().join("library.json");
+    let mut lib = Library::load(&lib_path).expect("load empty");
+    lib.merge(vec![
+        Media {
+            path: v1.to_string_lossy().into_owned(),
+            title: "星际穿越".into(),
+            size: 12_500_000,
+            modified: Utc::now(),
+            position: 65.0,
+            duration: 300.0,
+            last_played: None,
+            favorite: false,
+        },
+        Media {
+            path: v2.to_string_lossy().into_owned(),
+            title: "千与千寻".into(),
+            size: 8_400_000,
+            modified: Utc::now(),
+            position: 0.0,
+            duration: 180.0,
+            last_played: None,
+            favorite: false,
+        },
+    ]);
+    lib.save().expect("seed library.json");
+
+    let mut app = start_headless(LaunchConfig {
+        data_dir: dir.path().to_path_buf(),
+        initial_paths: Vec::new(),
+        silent: true,
+        enable_mpv: false,
+    });
+
+    app.wait_for("text:2 个本地视频").expect("library count");
+    assert!(app.shows("星际穿越"));
+    assert!(app.shows("千与千寻"));
+    assert!(app.shows("继续播放 · 01:05"));
+
+    // Filter by search input.
+    app.type_text("id:search-video", "千与").expect("type search");
+    app.wait_for_gone("text:星际穿越", nsh_testing::WAIT)
+        .expect("filtered out non-matching item");
+    assert!(app.shows("千与千寻"));
+
+    app.clear("id:search-video").expect("clear search");
+    app.wait_for("text:星际穿越").expect("restored all items");
+
+    // Enqueue item and verify rounded toast notification renders.
+    app.press("加入队列 星际穿越").expect("enqueue item");
+    app.wait_for("text:已加入播放队列")
+        .expect("enqueue toast shown");
+
+    // Toggle favorite and verify persistence on disk + Favorites tab.
+    app.press("收藏 千与千寻").expect("toggle favorite");
+    app.press("text:收藏").expect("open favorites");
+    app.wait_for("text:我的收藏").expect("favorites section");
+    assert!(app.shows("千与千寻"));
+    assert!(!app.shows("星际穿越"));
+
+    let saved = Library::load(&lib_path).expect("reload saved library.json");
+    assert!(saved.find(v2.to_str().unwrap()).unwrap().favorite);
+
+    // Play item -> opens Now Playing with Play Queue hidden by default -> toggle Queue & Tracks -> Mini Player.
+    app.press("播放 千与千寻").expect("play card");
+    app.wait_for("label:播放队列")
+        .expect("now playing queue toggle button");
+    let player_style = app
+        .screen()
+        .view_style("label:播放队列")
+        .expect("read player header button style")
+        .expect("player header button present");
+    assert!(
+        player_style.effective_opacity > 0.98,
+        "now playing view should skip page fade and show immediately, got {}",
+        player_style.effective_opacity
+    );
+    assert!(app.shows("1×"));
+    assert!(
+        !app.shows("浏览媒体库"),
+        "play queue panel should be hidden by default"
+    );
+
+    // Toggle Play Queue open -> verify reveal + stagger entrance settle -> close -> re-open.
+    app.press("label:播放队列").expect("open play queue");
+    app.wait_for("text:浏览媒体库")
+        .expect("play queue panel shown");
+    assert!(app.shows("播放队列"));
+    app.wait(Duration::from_millis(600))
+        .expect("settle queue stagger entrance and horizontal reveal");
+    let queue_footer_style = app
+        .screen()
+        .view_style("text:浏览媒体库")
+        .expect("read queue footer style")
+        .expect("queue footer present");
+    assert!(
+        queue_footer_style.effective_opacity > 0.98,
+        "staggered queue footer should settle to full opacity, got {}",
+        queue_footer_style.effective_opacity
+    );
+
+    app.press("label:播放队列").expect("close play queue");
+    app.wait_for_gone("text:浏览媒体库", nsh_testing::WAIT)
+        .expect("play queue collapsed and unmounted");
+
+    app.press("label:播放队列").expect("re-open play queue");
+    app.wait_for("text:浏览媒体库")
+        .expect("play queue shown again after collapse");
+    app.wait(Duration::from_millis(600))
+        .expect("settle queue re-open animation");
+    let queue_footer_reopen_style = app
+        .screen()
+        .view_style("text:浏览媒体库")
+        .expect("read re-opened queue footer style")
+        .expect("re-opened queue footer present");
+    assert!(
+        queue_footer_reopen_style.effective_opacity > 0.98,
+        "re-opened queue footer should settle to full opacity, got {}",
+        queue_footer_reopen_style.effective_opacity
+    );
+
+    app.press("播放速度").expect("open speed select");
+    app.wait_for("text:1.5×").expect("speed option shown");
+    app.press("text:1.5×").expect("select 1.5x speed");
+    app.wait_for("text:1.5×").expect("speed updated");
+    app.wait(Duration::from_millis(350)).expect("settle select value animation");
+    let speed_style = app
+        .screen()
+        .view_style("text:1.5×")
+        .expect("read speed text style")
+        .expect("speed text present");
+    assert!(
+        speed_style.effective_opacity > 0.98,
+        "selected value label should settle to full opacity, got {}",
+        speed_style.effective_opacity
+    );
+
+    app.press("字幕与音轨").expect("toggle tracks panel");
+    app.wait_for("text:添加外挂字幕").expect("tracks bar shown");
+    assert!(app.shows("音轨"));
+    assert!(app.shows("字幕"));
+    assert!(app.shows("关闭"));
+    app.wait_for("label:关闭音轨面板")
+        .expect("close tracks button shown");
+    app.wait(Duration::from_millis(600))
+        .expect("settle stagger entrance and collapsible reveal");
+    let close_style = app
+        .screen()
+        .view_style("label:关闭音轨面板")
+        .expect("read close button style")
+        .expect("close button present");
+    assert!(
+        close_style.effective_opacity > 0.98,
+        "staggered close button should settle to full opacity, got {}",
+        close_style.effective_opacity
+    );
+
+    // Open subtitle dropdown and verify options & closing work cleanly with animations.
+    app.press("label:字幕").expect("open subtitle select");
+    app.wait_for("role:option[关闭]")
+        .expect("subtitle dropdown option shown");
+    app.press("role:option[关闭]")
+        .expect("select subtitle option");
+    app.wait_for_gone("role:option[关闭]", nsh_testing::WAIT)
+        .expect("subtitle dropdown closed with exit animation");
+
+    // Close tracks bar via × button, verify exit/collapse unmounts content, then re-open.
+    app.press("label:关闭音轨面板").expect("close tracks bar");
+    app.wait_for_gone("text:添加外挂字幕", nsh_testing::WAIT)
+        .expect("tracks bar collapsed and hidden");
+
+    app.press("字幕与音轨").expect("re-open tracks panel");
+    app.wait_for("text:添加外挂字幕")
+        .expect("tracks bar shown again after collapse");
+    assert!(app.shows("关闭"));
+
+    app.press("返回媒体库").expect("back to library");
+    app.wait_for("text:全部视频").expect("library view");
+    assert!(app.shows("返回播放"), "mini player must appear");
+
+    app.press("text:返回播放")
+        .expect("return from mini player to now playing");
+    app.wait_for("text:播放队列")
+        .expect("returned to now playing");
+}
+
+#[test]
+fn seek_preview_overlay_shows_without_loading_text_and_receives_frame() {
+    let _guard = UI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let video = dir.path().join("preview-colors.mkv");
+    let video_str = video.to_str().expect("utf8");
+
+    let out = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=320x180:r=24,drawbox=color=lime:t=fill:enable='between(t,2,4)',drawbox=color=blue:t=fill:enable='gte(t,4)'",
+            "-t",
+            "6",
+            "-c:v",
+            "mpeg4",
+            "-threads",
+            "1",
+            video_str,
+        ])
+        .output()
+        .expect("ffmpeg must be installed");
+    assert!(
+        out.status.success(),
+        "ffmpeg failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let lib_path = dir.path().join("library.json");
+    let mut lib = Library::load(&lib_path).expect("load empty");
+    lib.merge(vec![Media {
+        path: video_str.to_owned(),
+        title: "色彩测试".into(),
+        size: fs::metadata(&video).expect("meta").len() as i64,
+        modified: Utc::now(),
+        position: 0.0,
+        duration: 6.0,
+        last_played: None,
+        favorite: false,
+    }]);
+    lib.save().expect("seed library.json");
+
+    let mut app = start_headless(LaunchConfig {
+        data_dir: dir.path().to_path_buf(),
+        initial_paths: Vec::new(),
+        silent: true,
+        enable_mpv: true,
+    });
+
+    app.wait_for("text:1 个本地视频").expect("library count");
+    app.press("播放 色彩测试").expect("play test video");
+    app.wait_for("text:00:06").expect("video loaded with duration");
+    assert!(!app.shows("正在生成预览…"));
+    assert!(!app.shows("预览不可用"));
+
+    app.hover("id:seek-bar").expect("hover seek bar");
+    app.wait_for("进度预览画面").expect("preview overlay shown");
+    assert!(app.shows("00:03"));
+    assert!(!app.shows("正在生成预览…"));
+    assert!(!app.shows("预览不可用"));
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut got_lime = false;
+    let mut last_px = None;
+    while Instant::now() < deadline {
+        app.wait(Duration::from_millis(40)).expect("pump frame");
+        assert!(!app.shows("正在生成预览…"));
+        assert!(!app.shows("预览不可用"));
+        if let Some(frame) = active_preview_bridge().and_then(|b| b.latest_frame())
+            && frame.width == 320
+            && frame.height == 180
+        {
+            let img = frame.to_rgba_image();
+            let px = img.get_pixel(160, 90).0;
+            last_px = Some((frame.seq, px));
+            if px[1] >= 180 && px[1] >= px[0] + 80 && px[1] >= px[2] + 80 {
+                got_lime = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        got_lime,
+        "expected lime preview frame at middle of seek bar; last_px={last_px:?}, shows_00_03={}",
+        app.shows("00:03")
+    );
+
+    app.hover("返回媒体库").expect("leave seek bar");
+    app.wait_for_gone("进度预览画面", nsh_testing::WAIT)
+        .expect("preview overlay hides on leave");
+
+    if let Some(bridge) = active_bridge() {
+        bridge.shutdown();
+    }
+    set_test_config(None);
+}
+
+#[test]
+fn smooth_scroll_back_to_top_and_queue_reveal() {
+    let _guard = UI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    let lib_path = dir.path().join("library.json");
+    let mut lib = Library::load(&lib_path).expect("load empty");
+    let mut seeded = Vec::new();
+    for i in 1..=20 {
+        let path = dir.path().join(format!("video-{i:02}.mkv"));
+        fs::write(&path, b"video").expect("seed video file");
+        seeded.push(Media {
+            path: path.to_string_lossy().into_owned(),
+            title: format!("测试视频 {i:02}"),
+            size: 10_000_000,
+            modified: Utc::now() - chrono::Duration::seconds(i as i64),
+            position: 0.0,
+            duration: 120.0,
+            last_played: None,
+            favorite: false,
+        });
+    }
+    lib.merge(seeded);
+    lib.save().expect("seed 20-item library");
+
+    let mut app = start_headless(LaunchConfig {
+        data_dir: dir.path().to_path_buf(),
+        initial_paths: Vec::new(),
+        silent: true,
+        enable_mpv: false,
+    });
+
+    app.wait_for("text:20 个本地视频").expect("20 videos loaded");
+    // Resize after the own window mounts so library, settings (843pt tall), and queue all overflow past 240pt.
+    app.set_viewport(size(px(1240.0), px(500.0)))
+        .expect("resize viewport");
+    assert!(
+        !app.screen().matches("id:back-to-top").unwrap(),
+        "back-to-top button should be unmounted at top of library"
+    );
+
+    // 1. Section header scrolls with content, and back-to-top button appears past 240px.
+    let section_initial_y = app
+        .screen()
+        .layout("text:最近添加与播放")
+        .expect("read initial section layout")
+        .expect("section layout present")
+        .bounds
+        .origin
+        .y
+        .0;
+
+    app.scroll("id:library-scroll", px(420.0))
+        .expect("scroll library down");
+    app.wait_for("id:back-to-top")
+        .expect("back-to-top button appears after scrolling past 240px");
+    app.wait(Duration::from_millis(350))
+        .expect("settle back-to-top entrance animation");
+    let btn_style = app
+        .screen()
+        .view_style("id:back-to-top")
+        .expect("read back-to-top style")
+        .expect("back-to-top style present");
+    assert!(
+        btn_style.effective_opacity > 0.98,
+        "back-to-top button should settle to full opacity, got {}",
+        btn_style.effective_opacity
+    );
+
+    let section_scrolled_y = app
+        .screen()
+        .layout("text:最近添加与播放")
+        .expect("read scrolled section layout")
+        .expect("section layout still present")
+        .bounds
+        .origin
+        .y
+        .0;
+    assert!(
+        section_scrolled_y < section_initial_y - 200.0,
+        "section header should scroll upward with library content (initial={section_initial_y}, scrolled={section_scrolled_y})"
+    );
+
+    // Clicking back-to-top smoothly scrolls back to top and hides the button.
+    app.press("id:back-to-top")
+        .expect("press library back-to-top button");
+    app.wait_for_gone("id:back-to-top", nsh_testing::WAIT)
+        .expect("back-to-top button hides after returning to top");
+    let section_returned_y = app
+        .screen()
+        .layout("text:最近添加与播放")
+        .expect("read returned section layout")
+        .expect("section layout present after return")
+        .bounds
+        .origin
+        .y
+        .0;
+    assert!(
+        (section_returned_y - section_initial_y).abs() < 2.0,
+        "section header should return to top (initial={section_initial_y}, returned={section_returned_y})"
+    );
+
+    // 2. Re-clicking the active sidebar nav item smoothly scrolls back to top.
+    app.scroll("id:library-scroll", px(420.0))
+        .expect("scroll library down again");
+    app.wait_for("id:back-to-top")
+        .expect("back-to-top shown before sidebar re-click");
+    app.press("text:首页")
+        .expect("re-click active 首页 sidebar item");
+    app.wait_for_gone("id:back-to-top", nsh_testing::WAIT)
+        .expect("re-clicking active sidebar item scrolls library back to top");
+
+    // 3. Updating search query smoothly scrolls back to top without losing scroll view.
+    app.scroll("id:library-scroll", px(420.0))
+        .expect("scroll library down before search");
+    app.wait_for("id:back-to-top")
+        .expect("back-to-top shown before search");
+    app.type_text("id:search-video", "测试视频")
+        .expect("type search query matching all 20 items");
+    app.wait_for_gone("id:back-to-top", nsh_testing::WAIT)
+        .expect("changing search query scrolls library back to top");
+    app.clear("id:search-video").expect("clear search");
+
+    // 4. Settings page has back-to-top button and supports re-clicking active sidebar item.
+    //    After removing the Omarchy theme panel, settings is leaner (~670pt tall), so shrink
+    //    viewport height to ensure it overflows past the 240pt back-to-top threshold.
+    app.set_viewport(size(px(1240.0), px(380.0)))
+        .expect("resize viewport for settings scroll");
+    app.press("text:设置与快捷键")
+        .expect("navigate to settings");
+    app.wait_for("text:键盘快捷键").expect("settings loaded");
+    assert!(
+        !app.screen().matches("id:back-to-top").unwrap(),
+        "back-to-top should be unmounted at top of settings"
+    );
+    app.scroll("id:settings-scroll", px(320.0))
+        .expect("scroll settings down");
+    app.wait_for("id:back-to-top")
+        .expect("settings back-to-top appears");
+    app.press("id:back-to-top")
+        .expect("press settings back-to-top");
+    app.wait_for_gone("id:back-to-top", nsh_testing::WAIT)
+        .expect("settings returns to top on button press");
+
+    app.scroll("id:settings-scroll", px(320.0))
+        .expect("scroll settings down again");
+    app.wait_for("id:back-to-top")
+        .expect("settings back-to-top shown again");
+    app.press("text:设置与快捷键")
+        .expect("re-click active settings sidebar item");
+    app.wait_for_gone("id:back-to-top", nsh_testing::WAIT)
+        .expect("re-clicking active settings sidebar item scrolls back to top");
+
+    // 5. Play queue auto-reveals the currently playing item on open and on track switch.
+    app.set_viewport(size(px(1240.0), px(500.0)))
+        .expect("restore viewport for library and queue");
+    app.press("text:视频库").expect("navigate to library tab");
+    app.wait_for("text:全部视频").expect("library tab loaded");
+    app.scroll("id:library-scroll", px(900.0))
+        .expect("scroll to reach video 18");
+    app.press("播放 测试视频 18").expect("play video 18");
+    app.wait_for("label:播放队列")
+        .expect("entered now playing");
+
+    app.press("label:播放队列").expect("open play queue");
+    app.wait_for("text:浏览媒体库")
+        .expect("queue panel mounted");
+    app.wait(Duration::from_millis(600))
+        .expect("settle queue reveal and auto-scroll to video 18");
+
+    let item18_layout = app
+        .screen()
+        .layout("label:播放队列项 测试视频 18")
+        .expect("read queue item 18 layout")
+        .expect("queue item 18 present");
+    assert!(
+        !item18_layout.clipped,
+        "opening play queue should reveal active item 18 into viewport, got {item18_layout:?}"
+    );
+
+    // Manually scroll queue back to top, then advance to video 19 -> should auto-reveal item 19.
+    app.scroll("id:queue-scroll", px(-1200.0))
+        .expect("manually scroll queue to top");
+    let item19_before = app
+        .screen()
+        .layout("label:播放队列项 测试视频 19")
+        .expect("read queue item 19 layout before next")
+        .expect("queue item 19 present");
+    assert!(
+        item19_before.clipped,
+        "item 19 should be clipped off-screen after scrolling queue to top"
+    );
+
+    app.press("label:下一视频").expect("advance to video 19");
+    app.wait(Duration::from_millis(500))
+        .expect("settle queue auto-reveal for video 19");
+    let item19_after = app
+        .screen()
+        .layout("label:播放队列项 测试视频 19")
+        .expect("read queue item 19 layout after next")
+        .expect("queue item 19 present");
+    assert!(
+        !item19_after.clipped,
+        "switching track while queue is open should reveal active item 19, got {item19_after:?}"
+    );
+
+    set_test_config(None);
+}
+
+#[test]
+fn library_header_actions_alignment_scroll_invariance_and_search_clear() {
+    let _guard = UI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let lib_path = dir.path().join("library.json");
+    let mut lib = Library::load(&lib_path).expect("load empty");
+
+    let mut media = Vec::new();
+    for i in 1..=16 {
+        let p = dir.path().join(format!("样片_{i:02}.mp4"));
+        fs::write(&p, b"video").expect("write video");
+        media.push(Media {
+            path: p.to_string_lossy().into_owned(),
+            title: format!("样片 {i:02}"),
+            size: 3_200_000,
+            modified: Utc::now(),
+            position: 0.0,
+            duration: 90.0,
+            last_played: None,
+            favorite: false,
+        });
+    }
+    lib.merge(media);
+    lib.save().expect("save library");
+
+    let mut app = start_headless(LaunchConfig {
+        data_dir: dir.path().to_path_buf(),
+        initial_paths: Vec::new(),
+        silent: true,
+        enable_mpv: false,
+    });
+
+    app.wait_for("text:16 个本地视频").expect("library loaded");
+
+    // 1. Add-folder and open-video live on the same horizontal row, same 32px height,
+    //    ordered as [search] -> [添加文件夹] -> [打开视频].
+    let search_bounds = app
+        .screen()
+        .layout("id:search-video")
+        .expect("search layout")
+        .expect("search present")
+        .bounds;
+    let folder_bounds = app
+        .screen()
+        .layout("id:add-folder-btn")
+        .expect("add-folder layout")
+        .expect("add-folder present")
+        .bounds;
+    let open_bounds = app
+        .screen()
+        .layout("id:open-video-btn")
+        .expect("open-video layout")
+        .expect("open-video present")
+        .bounds;
+
+    assert!(
+        (folder_bounds.origin.y.0 - open_bounds.origin.y.0).abs() < 1.0,
+        "添加文件夹 and 打开视频 should be aligned on the same row (folder_y={}, open_y={})",
+        folder_bounds.origin.y.0,
+        open_bounds.origin.y.0
+    );
+    assert!(
+        (folder_bounds.size.height.0 - 32.0).abs() < 1.0
+            && (open_bounds.size.height.0 - 32.0).abs() < 1.0,
+        "header action buttons should use 32px CONTROL_LG height (folder_h={}, open_h={})",
+        folder_bounds.size.height.0,
+        open_bounds.size.height.0
+    );
+    assert!(
+        search_bounds.origin.x.0 < folder_bounds.origin.x.0
+            && folder_bounds.origin.x.0 < open_bounds.origin.x.0,
+        "controls should be ordered left-to-right: search ({}) < add-folder ({}) < open-video ({})",
+        search_bounds.origin.x.0,
+        folder_bounds.origin.x.0,
+        open_bounds.origin.x.0
+    );
+
+    // 2. Scrolling the library moves the section title, while both header action buttons stay fixed.
+    let section_y_before = app
+        .screen()
+        .layout("text:最近添加与播放")
+        .expect("section layout")
+        .expect("section present")
+        .bounds
+        .origin
+        .y
+        .0;
+
+    app.scroll("id:library-scroll", px(420.0))
+        .expect("scroll library down");
+    app.wait_for("id:back-to-top")
+        .expect("scrolled past back-to-top threshold");
+
+    let section_y_after = app
+        .screen()
+        .layout("text:最近添加与播放")
+        .expect("section scrolled layout")
+        .expect("section still present")
+        .bounds
+        .origin
+        .y
+        .0;
+    let folder_after = app
+        .screen()
+        .layout("id:add-folder-btn")
+        .expect("add-folder layout after scroll")
+        .expect("add-folder still present")
+        .bounds;
+    let open_after = app
+        .screen()
+        .layout("id:open-video-btn")
+        .expect("open-video layout after scroll")
+        .expect("open-video still present")
+        .bounds;
+
+    assert!(
+        section_y_after < section_y_before - 200.0,
+        "section heading should scroll with content (before={section_y_before}, after={section_y_after})"
+    );
+    assert!(
+        (folder_after.origin.y.0 - folder_bounds.origin.y.0).abs() < 0.5,
+        "添加文件夹 must stay fixed while scrolling (before={}, after={})",
+        folder_bounds.origin.y.0,
+        folder_after.origin.y.0
+    );
+    assert!(
+        (open_after.origin.y.0 - open_bounds.origin.y.0).abs() < 0.5,
+        "打开视频 must stay fixed while scrolling (before={}, after={})",
+        open_bounds.origin.y.0,
+        open_after.origin.y.0
+    );
+
+    // 3. Inline search clear button appears on input and restores all videos when pressed.
+    assert!(
+        !app.screen().matches("id:clear-search").unwrap(),
+        "clear-search button should be unmounted when search query is empty"
+    );
+    app.type_text("id:search-video", "01")
+        .expect("type search query");
+    app.wait_for("id:clear-search")
+        .expect("clear-search button appears once query is non-empty");
+    app.wait_for_gone("text:样片 02", nsh_testing::WAIT)
+        .expect("non-matching item filtered out");
+    assert!(app.shows("样片 01"));
+
+    app.press("id:clear-search").expect("press clear-search");
+    app.wait_for("text:样片 02")
+        .expect("clearing search restores filtered items");
+    app.wait_for_gone("id:clear-search", nsh_testing::WAIT)
+        .expect("clear-search button hides after clearing query");
+
+    // 4. Non-matching search shows empty-state clear button, which clears the search cleanly.
+    app.type_text("id:search-video", "不存在的片名")
+        .expect("type non-matching search query");
+    app.wait_for("text:没有找到匹配的视频")
+        .expect("empty search state shown");
+    app.wait_for("id:empty-clear-search")
+        .expect("empty-state clear-search button shown");
+    app.press("id:empty-clear-search")
+        .expect("press empty-state clear-search");
+    app.wait_for("text:样片 01")
+        .expect("empty-state clear restores library cards");
+
+    set_test_config(None);
+}

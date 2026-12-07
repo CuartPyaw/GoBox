@@ -1,0 +1,1407 @@
+//! Reactive state controller, thumbnail disk/memory cache, and 32-frame FIFO
+//! seek-bar hover preview state for GoBox.
+
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet, VecDeque},
+    fs,
+    io::Cursor,
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, Condvar, Mutex, OnceLock},
+    time::{Duration, Instant, SystemTime},
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use chrono::{Local, Utc};
+use image::{RgbaImage, codecs::jpeg::JpegEncoder};
+use nsh_core::{
+    desktop::{WindowAttributes, WindowMode},
+    element::desktop::WindowRef,
+    file_dialog::{FileFilter, OpenDialog, SaveDialog},
+    prelude::*,
+};
+use crate::{
+    library::{
+        Library, Media, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, clock, create_private_dir,
+        default_data_dir, discover, is_subtitle, thumbnail_key,
+    },
+    mpv::{CancelToken, DecodeError, Decoder, PreviewFrame, SharedFrame, State as MpvState},
+    player_bridge::{
+        PlayerBridge, PreviewSurfaceBridge, set_active_bridge, set_active_preview_bridge,
+    },
+    ui::{self, Toast},
+};
+
+#[derive(Clone, Debug)]
+pub struct LaunchConfig {
+    pub data_dir: PathBuf,
+    pub initial_paths: Vec<PathBuf>,
+    pub silent: bool,
+    pub enable_mpv: bool,
+}
+
+impl Default for LaunchConfig {
+    fn default() -> Self {
+        Self {
+            data_dir: default_data_dir(),
+            initial_paths: Vec::new(),
+            silent: std::env::var("GOBOX_TEST_SILENT").as_deref() == Ok("1"),
+            enable_mpv: std::env::var("GOBOX_NO_MPV").as_deref() != Ok("1"),
+        }
+    }
+}
+
+impl LaunchConfig {
+    pub fn from_args<I, S>(args: I) -> Result<Self, String>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut cfg = Self::default();
+        let mut iter = args.into_iter().map(Into::into);
+        while let Some(arg) = iter.next() {
+            if arg == "-data-dir" || arg == "--data-dir" {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| format!("{arg} 需要指定状态目录路径"))?;
+                cfg.data_dir = PathBuf::from(val);
+            } else if let Some(val) = arg
+                .strip_prefix("--data-dir=")
+                .or_else(|| arg.strip_prefix("-data-dir="))
+            {
+                cfg.data_dir = PathBuf::from(val);
+            } else if arg == "-h" || arg == "--help" {
+                println!(
+                    "Usage: gobox [--data-dir <DIR>] [VIDEO_OR_FOLDER...]\n\nOptions:\n  -data-dir, --data-dir <DIR>  媒体库和缩略图保存目录"
+                );
+                std::process::exit(0);
+            } else {
+                cfg.initial_paths.push(PathBuf::from(arg));
+            }
+        }
+        Ok(cfg)
+    }
+}
+
+static PROCESS_CONFIG: OnceLock<LaunchConfig> = OnceLock::new();
+
+static TEST_CONFIG: OnceLock<Mutex<Option<LaunchConfig>>> = OnceLock::new();
+
+pub fn set_process_config(cfg: LaunchConfig) {
+    let _ = PROCESS_CONFIG.set(cfg);
+}
+
+pub fn set_test_config(cfg: Option<LaunchConfig>) {
+    let slot = TEST_CONFIG.get_or_init(|| Mutex::new(None));
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
+}
+
+pub fn current_config() -> LaunchConfig {
+    TEST_CONFIG
+        .get()
+        .and_then(|m| m.lock().unwrap_or_else(|e| e.into_inner()).clone())
+        .or_else(|| PROCESS_CONFIG.get().cloned())
+        .unwrap_or_default()
+}
+
+/// Simple counting semaphore for bounding concurrent background thumbnail jobs.
+struct SlotLimiter {
+    active: Mutex<usize>,
+    cvar: Condvar,
+    max: usize,
+}
+
+impl SlotLimiter {
+    fn new(max: usize) -> Self {
+        Self {
+            active: Mutex::new(0),
+            cvar: Condvar::new(),
+            max,
+        }
+    }
+
+    fn acquire(&self) {
+        let mut g = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        while *g >= self.max {
+            g = self.cvar.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+        *g += 1;
+    }
+
+    fn release(&self) {
+        let mut g = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        *g = g.saturating_sub(1);
+        self.cvar.notify_one();
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct CachedFileStamp {
+    path: String,
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl CachedFileStamp {
+    fn read(path: &str) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(path).ok()?;
+        Some(Self {
+            path: path.to_owned(),
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            dev: meta.dev(),
+            #[cfg(unix)]
+            ino: meta.ino(),
+        })
+    }
+}
+
+pub const MAX_ANCHOR_FRAMES: usize = 32;
+pub const MAX_EXACT_FRAMES: usize = 64;
+
+/// Two-tier in-memory preview cache separating sparse timeline keyframe anchors
+/// (up to 32) from recent exact/played second frames (up to 64, FIFO).
+#[derive(Default)]
+pub struct SeekPreviewCache {
+    anchors: Vec<(u32, SharedFrame)>,
+    exact: VecDeque<(u32, SharedFrame)>,
+}
+
+impl SeekPreviewCache {
+    pub fn get_exact(&self, second: u32) -> Option<SharedFrame> {
+        self.exact
+            .iter()
+            .rfind(|(s, _)| *s == second)
+            .map(|(_, f)| f.clone())
+    }
+
+    pub fn get_nearest(&self, second: u32) -> Option<(u32, SharedFrame)> {
+        if let Some(exact) = self.get_exact(second) {
+            return Some((second, exact));
+        }
+        let mut best: Option<(u32, u32, &SharedFrame)> = None;
+        for (s, frame) in self.exact.iter().chain(self.anchors.iter()) {
+            let dist = s.abs_diff(second);
+            match best {
+                None => best = Some((dist, *s, frame)),
+                Some((best_dist, best_sec, _)) => {
+                    if dist < best_dist || (dist == best_dist && *s < best_sec) {
+                        best = Some((dist, *s, frame));
+                    }
+                }
+            }
+        }
+        best.map(|(_, s, frame)| (s, frame.clone()))
+    }
+
+    pub fn insert_exact(&mut self, second: u32, frame: SharedFrame) {
+        if let Some((_, slot)) = self.exact.iter_mut().find(|(s, _)| *s == second) {
+            *slot = frame;
+            return;
+        }
+        if self.exact.len() >= MAX_EXACT_FRAMES {
+            self.exact.pop_front();
+        }
+        self.exact.push_back((second, frame));
+    }
+
+    pub fn insert_anchor(&mut self, second: u32, frame: SharedFrame) {
+        if let Some((_, slot)) = self.anchors.iter_mut().find(|(s, _)| *s == second) {
+            *slot = frame;
+            return;
+        }
+        if self.anchors.len() < MAX_ANCHOR_FRAMES {
+            self.anchors.push((second, frame));
+        }
+    }
+
+    pub fn has_second(&self, second: u32) -> bool {
+        self.exact.iter().any(|(s, _)| *s == second)
+            || self.anchors.iter().any(|(s, _)| *s == second)
+    }
+
+    pub fn clear(&mut self) {
+        self.anchors.clear();
+        self.exact.clear();
+    }
+}
+
+pub fn presample_seconds(duration: f64, max_samples: usize) -> Vec<u32> {
+    if !duration.is_finite() || duration <= 0.0 || max_samples == 0 {
+        return Vec::new();
+    }
+    let max_sec = (duration as u32).saturating_sub(1);
+    if max_sec == 0 || max_samples == 1 {
+        return vec![0];
+    }
+    let total_secs = max_sec as usize + 1;
+    let count = total_secs.min(max_samples);
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let sec = if count <= 1 {
+            0
+        } else {
+            ((i as u64 * max_sec as u64) / (count as u64 - 1)) as u32
+        };
+        if out.last().copied() != Some(sec) {
+            out.push(sec);
+        }
+    }
+    out
+}
+
+fn clamp_actual_second(actual: f64, fallback: u32, duration: f64) -> u32 {
+    if !actual.is_finite() || actual < 0.0 {
+        return fallback;
+    }
+    let max_sec = if duration.is_finite() && duration > 0.0 {
+        (duration as u32).saturating_sub(1)
+    } else {
+        u32::MAX
+    };
+    (actual.round() as u32).min(max_sec)
+}
+
+#[derive(Default)]
+struct SeekPreviewTracker {
+    stamp: Option<CachedFileStamp>,
+    cache: SeekPreviewCache,
+    active_second: Option<u32>,
+    displayed_distance: Option<u32>,
+    request_id: u64,
+    hover_cancel: Option<CancelToken>,
+    presample_cancel: Option<CancelToken>,
+    presample_started_for: Option<(String, u32)>,
+    prewarm_started_for: Option<String>,
+}
+
+impl SeekPreviewTracker {
+    fn cancel_inflight(&mut self) {
+        if let Some(token) = self.hover_cancel.take() {
+            token.cancel();
+        }
+        self.active_second = None;
+        self.displayed_distance = None;
+        self.request_id = self.request_id.wrapping_add(1);
+    }
+
+    fn cancel_presample(&mut self) {
+        if let Some(token) = self.presample_cancel.take() {
+            token.cancel();
+        }
+        self.presample_started_for = None;
+        self.prewarm_started_for = None;
+    }
+
+    fn reset_all(&mut self) {
+        self.cancel_inflight();
+        self.cancel_presample();
+        self.stamp = None;
+        self.cache.clear();
+    }
+}
+
+pub fn encode_jpeg_bytes(img: &RgbaImage, quality: u8) -> Result<Vec<u8>, String> {
+    let mut buf = Cursor::new(Vec::with_capacity(24 * 1024));
+    let rgb = image::DynamicImage::ImageRgba8(img.clone()).into_rgb8();
+    let mut encoder = JpegEncoder::new_with_quality(&mut buf, quality);
+    encoder
+        .encode_image(&rgb)
+        .map_err(|e| format!("JPEG 编码失败：{e}"))?;
+    Ok(buf.into_inner())
+}
+
+pub fn jpeg_data_uri(bytes: &[u8]) -> SharedString {
+    let mut uri = String::with_capacity(bytes.len() * 4 / 3 + 32);
+    uri.push_str("data:image/jpeg;base64,");
+    BASE64.encode_string(bytes, &mut uri);
+    uri.into()
+}
+
+#[derive(Clone)]
+pub struct GoBoxController {
+    pub page: Signal<SharedString>,
+    pub scroll_top_tick: Signal<u64>,
+    pub query: Signal<SharedString>,
+    pub items: Signal<Vec<Media>>,
+    pub current: Signal<Option<String>>,
+    pub queue: Signal<Vec<String>>,
+    pub queue_visible: Signal<bool>,
+    pub tracks_visible: Signal<bool>,
+    pub repeat: Signal<bool>,
+    pub fullscreen: Signal<bool>,
+    pub busy: Signal<bool>,
+    pub player_state: Signal<MpvState>,
+    pub thumbs: Signal<HashMap<String, SharedString>>,
+
+    pub preview_visible: Signal<bool>,
+    pub preview_x: Signal<f32>,
+    pub preview_y: Signal<f32>,
+    pub preview_second: Signal<u32>,
+    pub seek_bounds: Signal<Bounds<Points>>,
+
+    pub startup_error: Option<String>,
+    pub data_dir: PathBuf,
+    enable_mpv: bool,
+
+    library: Rc<RefCell<Library>>,
+    bridge: PlayerBridge,
+    preview_bridge: PreviewSurfaceBridge,
+    decoder: Option<Arc<Decoder>>,
+    thumb_slots: Arc<SlotLimiter>,
+    pending_thumbs: Rc<RefCell<HashSet<String>>>,
+    preview_tracker: Rc<RefCell<SeekPreviewTracker>>,
+    last_save: Rc<RefCell<Instant>>,
+    ended_latched: Rc<RefCell<bool>>,
+    win_ref: Rc<RefCell<Option<WindowRef>>>,
+}
+
+impl GoBoxController {
+    pub fn new(cfg: LaunchConfig, win_ref: WindowRef) -> Self {
+        let lib_file = cfg.data_dir.join("library.json");
+        let (lib, startup_error) = match Library::load(&lib_file) {
+            Ok(lib) => (lib, None),
+            Err(err) => {
+                // Never overwrite a corrupt library.json: keep an unbacked in-memory state.
+                let fallback = serde_json::from_str::<Library>(r#"{"items":[],"volume":80}"#)
+                    .expect("valid default json");
+                (fallback, Some(err))
+            }
+        };
+
+        let initial_items = lib.items.clone();
+        let initial_vol = lib.volume;
+        let bridge = PlayerBridge::new(cfg.silent, initial_vol, cfg.enable_mpv);
+        set_active_bridge(Some(bridge.clone()));
+        let preview_bridge = PreviewSurfaceBridge::new();
+        set_active_preview_bridge(Some(preview_bridge.clone()));
+        let decoder = cfg.enable_mpv.then(|| Arc::new(Decoder::new()));
+
+        let init_mpv = MpvState {
+            volume: initial_vol,
+            ..Default::default()
+        };
+
+        let ctrl = Self {
+            page: signal(SharedString::from("首页")),
+            scroll_top_tick: signal(0),
+            query: signal(SharedString::from("")),
+            items: signal(initial_items),
+            current: signal(None),
+            queue: signal(Vec::new()),
+            queue_visible: signal(false),
+            tracks_visible: signal(false),
+            repeat: signal(false),
+            fullscreen: signal(false),
+            busy: signal(false),
+            player_state: signal(init_mpv),
+            thumbs: signal(HashMap::new()),
+            preview_visible: signal(false),
+            preview_x: signal(0.0),
+            preview_y: signal(0.0),
+            preview_second: signal(0),
+            seek_bounds: signal(Bounds::default()),
+            startup_error: startup_error.clone(),
+            data_dir: cfg.data_dir.clone(),
+            enable_mpv: cfg.enable_mpv,
+            library: Rc::new(RefCell::new(lib)),
+            bridge,
+            preview_bridge,
+            decoder,
+            thumb_slots: Arc::new(SlotLimiter::new(2)),
+            pending_thumbs: Rc::new(RefCell::new(HashSet::new())),
+            preview_tracker: Rc::new(RefCell::new(SeekPreviewTracker::default())),
+            last_save: Rc::new(RefCell::new(Instant::now())),
+            ended_latched: Rc::new(RefCell::new(false)),
+            win_ref: Rc::new(RefCell::new(Some(win_ref))),
+        };
+
+        if let Some(err) = startup_error {
+            eprintln!("{err}");
+            ui::toast(Toast::new("媒体库读取失败").description(err).error());
+        }
+
+        ctrl.preload_cached_thumbnails();
+        ctrl.start_pump();
+
+        if !cfg.initial_paths.is_empty() {
+            ctrl.import_paths(cfg.initial_paths, true);
+        }
+
+        ctrl
+    }
+
+    fn preload_cached_thumbnails(&self) {
+        let items = self.items.get_untracked();
+        let mut loaded = HashMap::new();
+        for item in &items {
+            let key = thumbnail_key(item);
+            let path = self.data_dir.join("thumbnails").join(format!("{key}.jpg"));
+            if let Ok(bytes) = fs::read(&path) {
+                loaded.insert(key, jpeg_data_uri(&bytes));
+            }
+        }
+        if !loaded.is_empty() {
+            self.thumbs.set(loaded);
+        }
+    }
+
+    pub fn ensure_thumbnail(&self, item: &Media) {
+        let key = thumbnail_key(item);
+        if self.thumbs.with_untracked(|m| m.contains_key(&key)) {
+            return;
+        }
+        if !self.pending_thumbs.borrow_mut().insert(key.clone()) {
+            return;
+        }
+        let disk_path = self.data_dir.join("thumbnails").join(format!("{key}.jpg"));
+        let media_path = item.path.clone();
+        let decoder = self.decoder.clone();
+        let limiter = Arc::clone(&self.thumb_slots);
+        let thumbs_sig = self.thumbs;
+        let pending = Rc::clone(&self.pending_thumbs);
+
+        spawn(async move {
+            let result: Result<Option<SharedString>, DecodeError> = blocking(move || {
+                limiter.acquire();
+                let out = (|| {
+                    if let Ok(existing) = fs::read(&disk_path) {
+                        return Ok(Some(jpeg_data_uri(&existing)));
+                    }
+                    let Some(decoder) = decoder else {
+                        return Ok(None);
+                    };
+                    if let Some(parent) = disk_path.parent() {
+                        let _ = create_private_dir(parent);
+                    }
+                    let token = CancelToken::with_timeout(Duration::from_secs(8));
+                    let frame = decoder.thumbnail(&token, &media_path)?;
+                    let bytes = encode_jpeg_bytes(&frame, 85).map_err(DecodeError::Media)?;
+                    let _ = fs::write(&disk_path, &bytes);
+                    Ok(Some(jpeg_data_uri(&bytes)))
+                })();
+                limiter.release();
+                out
+            })
+            .await
+            .unwrap_or(Ok(None));
+
+            match result {
+                Ok(Some(uri)) => {
+                    thumbs_sig.update(|map| {
+                        map.insert(key, uri);
+                    });
+                }
+                Err(DecodeError::Cancelled | DecodeError::DeadlineExceeded) => {
+                    pending.borrow_mut().remove(&key);
+                }
+                _ => {}
+            }
+        });
+    }
+
+    fn start_pump(&self) {
+        let this = self.clone();
+        drop(set_interval(Duration::from_millis(80), move || {
+            this.tick();
+        }));
+    }
+
+    fn tick(&self) {
+        if self.page.get_untracked().as_ref() != "正在播放" && self.preview_visible.get_untracked()
+        {
+            self.hide_seek_preview();
+        }
+        if !self.enable_mpv {
+            return;
+        }
+        if let Some(err) = self.bridge.take_error() {
+            ui::toast(Toast::new("播放提示").description(err).error());
+        }
+
+        let snap = self.bridge.snapshot();
+        if self.player_state.get_untracked() != snap.state {
+            self.player_state.set(snap.state.clone());
+        }
+
+        if let Some(curr_path) = self.current.get_untracked() {
+            self.ingest_played_frames();
+            self.sync_progress_in_memory(&snap.state);
+
+            if snap.state.loaded && snap.state.duration > 0.0 {
+                self.maybe_start_presampling(&curr_path, snap.state.duration);
+            }
+
+            if snap.state.ended && !*self.ended_latched.borrow() {
+                *self.ended_latched.borrow_mut() = true;
+                self.save();
+                self.next(1);
+            } else if !snap.state.ended {
+                *self.ended_latched.borrow_mut() = false;
+            }
+
+            if snap.state.loaded && self.last_save.borrow().elapsed() >= Duration::from_secs(5) {
+                self.save();
+            }
+        }
+    }
+
+    fn sync_progress_in_memory(&self, state: &MpvState) {
+        let mut lib = self.library.borrow_mut();
+        lib.volume = state.volume;
+        let Some(curr) = self.current.get_untracked() else {
+            return;
+        };
+        if !state.loaded {
+            return;
+        }
+        if let Some(item) = lib.find_mut(&curr) {
+            let new_pos = if state.ended { 0.0 } else { state.position };
+            let changed = (item.position - new_pos).abs() >= 1.0
+                || (item.duration - state.duration).abs() >= 0.5;
+            item.position = new_pos;
+            item.duration = state.duration;
+            if changed {
+                let snapshot = lib.items.clone();
+                drop(lib);
+                self.items.set(snapshot);
+            }
+        }
+    }
+
+    pub fn save(&self) {
+        let state = self.player_state.get_untracked();
+        self.sync_progress_in_memory(&state);
+        if let Err(err) = self.library.borrow().save() {
+            ui::toast(Toast::new("保存失败").description(err).error());
+        }
+        *self.last_save.borrow_mut() = Instant::now();
+    }
+
+    pub fn navigate(&self, target: &str) {
+        let target_str: SharedString = target.to_owned().into();
+        if target != "正在播放" {
+            self.hide_seek_preview();
+        }
+        if self.page.get_untracked() != target_str {
+            self.page.set(target_str);
+            if target != "正在播放" && target != "设置" {
+                self.query.set("".into());
+            }
+        } else {
+            self.scroll_top_tick.update(|n| *n = n.wrapping_add(1));
+        }
+    }
+
+    pub fn filtered_items(&self) -> Vec<Media> {
+        let page = self.page.get();
+        let q = self.query.get().to_lowercase();
+        let mut list: Vec<Media> = self
+            .items
+            .get()
+            .into_iter()
+            .filter(|item| {
+                if page.as_ref() == "收藏" && !item.favorite {
+                    return false;
+                }
+                if page.as_ref() == "最近播放" && item.last_played.is_none() {
+                    return false;
+                }
+                if !q.is_empty() && !item.title.to_lowercase().contains(&q) {
+                    return false;
+                }
+                true
+            })
+            .collect();
+
+        if page.as_ref() == "首页" || page.as_ref() == "最近播放" {
+            list.sort_by_key(|a| std::cmp::Reverse(a.last_played));
+        }
+        for item in &list {
+            self.ensure_thumbnail(item);
+        }
+        list
+    }
+
+    pub fn play(&self, path: &str) {
+        self.save();
+        let (title, start_pos, updated_items) = {
+            let mut lib = self.library.borrow_mut();
+            let Some(item) = lib.find_mut(path) else {
+                return;
+            };
+            let mut pos = item.position;
+            if item.duration > 0.0 && pos >= item.duration - 3.0 {
+                pos = 0.0;
+            }
+            item.last_played = Some(Utc::now());
+            let title = item.title.clone();
+            let items = lib.items.clone();
+            let _ = lib.save();
+            (title, pos, items)
+        };
+
+        self.items.set(updated_items);
+        let now_stamp = CachedFileStamp::read(path);
+        {
+            let mut tracker = self.preview_tracker.borrow_mut();
+            if self.current.get_untracked().as_deref() != Some(path) || tracker.stamp != now_stamp
+            {
+                tracker.reset_all();
+                tracker.stamp = now_stamp;
+                self.preview_bridge.set_frame(None);
+            }
+        }
+        self.hide_seek_preview();
+        *self.ended_latched.borrow_mut() = false;
+        self.current.set(Some(path.to_owned()));
+        self.queue.update(|q| {
+            if !q.iter().any(|p| p == path) {
+                q.push(path.to_owned());
+            }
+        });
+        self.page.set("正在播放".into());
+
+        if let Some(win) = self.win_ref.borrow().as_ref() {
+            let mut attrs = WindowAttributes::default();
+            attrs.title = Some(format!("{title} — GoBox"));
+            win.set(attrs);
+        }
+
+        self.bridge.open(path.to_owned(), start_pos);
+        self.start_prewarm(path);
+    }
+
+    pub fn play_from_filtered(&self, path: &str) {
+        let paths: Vec<String> = self
+            .filtered_items()
+            .into_iter()
+            .map(|m| m.path)
+            .collect();
+        if !paths.is_empty() {
+            self.queue.set(paths);
+        }
+        self.play(path);
+    }
+
+    pub fn toggle_play(&self) {
+        if self.current.get_untracked().is_none() {
+            return;
+        }
+        if !self.enable_mpv {
+            self.player_state.update(|s| s.paused = !s.paused);
+            return;
+        }
+        self.bridge.toggle_play();
+    }
+
+    pub fn next(&self, delta: isize) {
+        let queue = self.queue.get_untracked();
+        let Some(curr) = self.current.get_untracked() else {
+            return;
+        };
+        let Some(idx) = queue.iter().position(|p| p == &curr) else {
+            return;
+        };
+        if queue.is_empty() {
+            return;
+        }
+        let target = if self.repeat.get_untracked() {
+            (idx as isize + delta).rem_euclid(queue.len() as isize)
+        } else {
+            idx as isize + delta
+        };
+        if target >= 0 && (target as usize) < queue.len() {
+            let next_path = queue[target as usize].clone();
+            self.play(&next_path);
+        }
+    }
+
+    pub fn seek_to(&self, seconds: f64) {
+        if self.current.get_untracked().is_none() {
+            return;
+        }
+        self.player_state.update(|s| {
+            s.position = seconds.clamp(0.0, s.duration.max(0.0));
+        });
+        self.bridge.seek(seconds);
+    }
+
+    pub fn seek_by(&self, delta: f64) {
+        if self.current.get_untracked().is_none() {
+            return;
+        }
+        self.bridge.seek_relative(delta);
+    }
+
+    pub fn set_volume(&self, volume: f64) {
+        let clamped = volume.clamp(0.0, 100.0);
+        self.player_state.update(|s| s.volume = clamped);
+        self.library.borrow_mut().volume = clamped;
+        self.bridge.set_volume(clamped);
+    }
+
+    pub fn cycle_mute(&self) {
+        if !self.enable_mpv {
+            self.player_state.update(|s| s.muted = !s.muted);
+            return;
+        }
+        self.bridge.cycle_mute();
+    }
+
+    pub fn set_speed(&self, speed: f64) {
+        self.player_state.update(|s| s.speed = speed);
+        self.bridge.set_speed(speed);
+    }
+
+    pub fn set_track(&self, property: &str, value: &str) {
+        self.bridge.set_property(property, value);
+    }
+
+    pub fn toggle_favorite(&self, path: &str) {
+        let mut lib = self.library.borrow_mut();
+        if let Some(item) = lib.find_mut(path) {
+            item.favorite = !item.favorite;
+            let snapshot = lib.items.clone();
+            let save_res = lib.save();
+            drop(lib);
+            self.items.set(snapshot);
+            if let Err(err) = save_res {
+                ui::toast(Toast::new("保存收藏失败").description(err).error());
+            }
+        }
+    }
+
+    pub fn enqueue(&self, path: &str) {
+        self.queue.update(|q| {
+            if !q.iter().any(|p| p == path) {
+                q.push(path.to_owned());
+            }
+        });
+        ui::toast(Toast::new("已加入播放队列").info());
+    }
+
+    pub fn remove_from_queue(&self, path: &str) {
+        if self.current.get_untracked().as_deref() == Some(path) {
+            return;
+        }
+        self.queue.update(|q| q.retain(|p| p != path));
+    }
+
+    pub fn toggle_fullscreen(&self) {
+        let next = !self.fullscreen.get_untracked();
+        self.fullscreen.set(next);
+        if next {
+            self.page.set("正在播放".into());
+        }
+        if let Some(win) = self.win_ref.borrow().as_ref() {
+            win.set_mode(if next {
+                WindowMode::FullScreen
+            } else {
+                WindowMode::Normal
+            });
+        }
+    }
+
+    pub fn toggle_maximize(&self) {
+        if let Some(win) = self.win_ref.borrow().as_ref() {
+            let is_max = win
+                .state()
+                .is_some_and(|s| s.mode == WindowMode::Maximized);
+            win.set_mode(if is_max {
+                WindowMode::Normal
+            } else {
+                WindowMode::Maximized
+            });
+        }
+    }
+
+    pub fn minimize_window(&self) {
+        if let Some(win) = self.win_ref.borrow().as_ref() {
+            win.minimize();
+        }
+    }
+
+    pub fn close_window(&self) {
+        self.shutdown();
+        if let Some(win) = self.win_ref.borrow().as_ref() {
+            win.close();
+        }
+    }
+
+    pub fn pick_media(&self, folders: bool) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        let this = self.clone();
+        spawn(async move {
+            let dialog = if folders {
+                OpenDialog::folders().title("添加视频文件夹")
+            } else {
+                OpenDialog::files()
+                    .multiple(true)
+                    .title("打开视频")
+                    .filter(FileFilter::new("视频文件", VIDEO_EXTENSIONS.iter().copied()))
+            };
+            match pick_paths(dialog).await {
+                Ok(Some(paths)) if !paths.is_empty() => {
+                    this.import_paths(paths, !folders);
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    ui::toast(Toast::new("打开文件选择器失败").description(err).error());
+                }
+            }
+        });
+    }
+
+    pub fn import_paths(&self, paths: Vec<PathBuf>, auto_play: bool) {
+        if self.busy.get_untracked() {
+            ui::toast(Toast::new("正在导入，请稍候").info());
+            return;
+        }
+        self.busy.set(true);
+        let this = self.clone();
+        spawn(async move {
+            let res = blocking(move || discover(&paths))
+                .await
+                .unwrap_or_else(|e| Err(format!("扫描任务异常：{e}")));
+            this.busy.set(false);
+            match res {
+                Ok(found) if found.is_empty() => {
+                    ui::toast(Toast::new("没有找到支持的视频文件").warning());
+                }
+                Ok(found) => {
+                    let count = found.len();
+                    let first_path = found[0].path.clone();
+                    let new_queue: Vec<String> = found.iter().map(|m| m.path.clone()).collect();
+                    let merged = {
+                        let mut lib = this.library.borrow_mut();
+                        lib.merge(found);
+                        let save_res = lib.save();
+                        let items = lib.items.clone();
+                        drop(lib);
+                        if let Err(err) = save_res {
+                            ui::toast(Toast::new("保存媒体库失败").description(err).error());
+                        }
+                        items
+                    };
+                    this.items.set(merged);
+                    if auto_play {
+                        this.queue.set(new_queue);
+                        this.play(&first_path);
+                    } else {
+                        this.page.set("视频库".into());
+                        ui::toast(Toast::new(format!("已导入 {count} 个视频")).success());
+                    }
+                }
+                Err(err) => {
+                    ui::toast(Toast::new("导入失败").description(err).error());
+                }
+            }
+        });
+    }
+
+    pub fn pick_subtitle(&self) {
+        let this = self.clone();
+        spawn(async move {
+            let dialog = OpenDialog::files()
+                .title("添加外挂字幕")
+                .filter(FileFilter::new(
+                    "字幕文件",
+                    SUBTITLE_EXTENSIONS.iter().copied(),
+                ));
+            match pick_paths(dialog).await {
+                Ok(Some(paths)) if !paths.is_empty() => {
+                    if let Some(first) = paths.first().and_then(|p| p.to_str()) {
+                        this.bridge.add_subtitle(first.to_owned());
+                        ui::toast(Toast::new("已加载外挂字幕").success());
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    ui::toast(Toast::new("打开字幕失败").description(err).error());
+                }
+            }
+        });
+    }
+
+    pub fn take_screenshot(&self) {
+        if !self.player_state.get_untracked().loaded {
+            return;
+        }
+        let this = self.clone();
+        spawn(async move {
+            let default_name = format!("GoBox-{}.png", Local::now().format("%Y%m%d-%H%M%S"));
+            let dialog = SaveDialog::new()
+                .title("保存视频截图")
+                .file_name(default_name)
+                .filter(FileFilter::new("PNG 图片", ["png"]));
+            match pick_save_path(dialog).await {
+                Ok(Some(path)) => {
+                    let display = path.display().to_string();
+                    let bridge = this.bridge.clone();
+                    let path_str = path.to_string_lossy().into_owned();
+                    let shot_res = blocking(move || bridge.screenshot(path_str))
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()));
+                    match shot_res {
+                        Ok(()) => {
+                            ui::toast(
+                                Toast::new("截图已保存")
+                                    .description(display)
+                                    .success(),
+                            );
+                        }
+                        Err(err) => {
+                            ui::toast(Toast::new("截图失败").description(err).error());
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    ui::toast(Toast::new("打开保存对话框失败").description(err).error());
+                }
+            }
+        });
+    }
+
+    pub fn handle_file_drop(&self, uris: &[String]) {
+        let paths: Vec<PathBuf> = uris
+            .iter()
+            .filter_map(|uri| file_uri_to_path(uri))
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        if paths.len() == 1 && is_subtitle(&paths[0]) {
+            if let Some(sub_str) = paths[0].to_str() {
+                self.bridge.add_subtitle(sub_str.to_owned());
+                ui::toast(Toast::new("已加载外挂字幕").success());
+            }
+            return;
+        }
+        self.import_paths(paths, true);
+    }
+
+    // ---- Seek-bar hover preview (`进度悬浮预览`) ----------------------------
+
+    fn ingest_played_frames(&self) {
+        let frames = self.bridge.drain_played_frames();
+        if frames.is_empty() {
+            return;
+        }
+        let visible = self.preview_visible.get_untracked();
+        let mut tracker = self.preview_tracker.borrow_mut();
+        let mut promoted: Option<(u32, SharedFrame)> = None;
+        for (sec, frame) in frames {
+            if visible
+                && let Some(active_sec) = tracker.active_second
+                && (sec == active_sec
+                    || (tracker.cache.get_exact(active_sec).is_none()
+                        && tracker
+                            .displayed_distance
+                            .is_none_or(|d| sec.abs_diff(active_sec) < d)))
+            {
+                promoted = Some((sec.abs_diff(active_sec), frame.clone()));
+            }
+            tracker.cache.insert_exact(sec, frame);
+        }
+        if let Some((dist, frame)) = promoted {
+            tracker.displayed_distance = Some(dist);
+            drop(tracker);
+            self.preview_bridge.set_frame(Some(frame));
+        }
+    }
+
+    fn store_anchor_and_maybe_promote(&self, actual_sec: u32, frame: SharedFrame) {
+        let visible = self.preview_visible.get_untracked();
+        let mut tracker = self.preview_tracker.borrow_mut();
+        tracker.cache.insert_anchor(actual_sec, frame.clone());
+        if visible
+            && let Some(active_sec) = tracker.active_second
+            && tracker.cache.get_exact(active_sec).is_none()
+        {
+            let dist = actual_sec.abs_diff(active_sec);
+            if tracker.displayed_distance.is_none_or(|d| dist < d) {
+                tracker.displayed_distance = Some(dist);
+                drop(tracker);
+                self.preview_bridge.set_frame(Some(frame));
+            }
+        }
+    }
+
+    fn start_prewarm(&self, path: &str) {
+        let Some(decoder) = self.decoder.clone() else {
+            return;
+        };
+        let token = {
+            let mut tracker = self.preview_tracker.borrow_mut();
+            if tracker.prewarm_started_for.as_deref() == Some(path) {
+                return;
+            }
+            tracker.prewarm_started_for = Some(path.to_owned());
+            tracker
+                .presample_cancel
+                .get_or_insert_with(CancelToken::new)
+                .clone()
+        };
+
+        let this = self.clone();
+        let path_owned = path.to_owned();
+        let token_check = token.clone();
+        spawn(async move {
+            let res: Result<PreviewFrame, DecodeError> = blocking(move || {
+                let work_token = token.child_with_timeout(Duration::from_secs(8));
+                decoder.presample_keyframe(&work_token, &path_owned, 0.0)
+            })
+            .await
+            .unwrap_or_else(|e| Err(DecodeError::Media(e.to_string())));
+
+            if token_check.check().is_err() {
+                return;
+            }
+            if let Ok(pf) = res {
+                let dur = this.player_state.get_untracked().duration;
+                let actual_sec = clamp_actual_second(pf.actual_second, 0, dur);
+                this.store_anchor_and_maybe_promote(actual_sec, pf.frame);
+            }
+        });
+    }
+
+    fn maybe_start_presampling(&self, path: &str, duration: f64) {
+        if !duration.is_finite() || duration <= 0.0 {
+            return;
+        }
+        let Some(decoder) = self.decoder.clone() else {
+            return;
+        };
+        let max_sec = (duration as u32).saturating_sub(1);
+        let token = {
+            let mut tracker = self.preview_tracker.borrow_mut();
+            if tracker
+                .presample_started_for
+                .as_ref()
+                .is_some_and(|(p, m)| p == path && *m == max_sec)
+            {
+                return;
+            }
+            if tracker
+                .presample_started_for
+                .as_ref()
+                .is_some_and(|(p, _)| p != path)
+            {
+                tracker.cancel_presample();
+            }
+            tracker.presample_started_for = Some((path.to_owned(), max_sec));
+            tracker.prewarm_started_for = Some(path.to_owned());
+            tracker
+                .presample_cancel
+                .get_or_insert_with(CancelToken::new)
+                .clone()
+        };
+
+        let targets = presample_seconds(duration, MAX_ANCHOR_FRAMES);
+        if targets.is_empty() {
+            return;
+        }
+        let this = self.clone();
+        let path_owned = path.to_owned();
+        spawn(async move {
+            for sec in targets {
+                if token.check().is_err() {
+                    break;
+                }
+                if this.preview_tracker.borrow().cache.has_second(sec) {
+                    continue;
+                }
+                let dec = Arc::clone(&decoder);
+                let p = path_owned.clone();
+                let t = token.clone();
+                let res = blocking(move || {
+                    let work_token = t.child_with_timeout(Duration::from_secs(4));
+                    dec.presample_keyframe(&work_token, &p, sec as f64)
+                })
+                .await
+                .unwrap_or_else(|e| Err(DecodeError::Media(e.to_string())));
+
+                if token.check().is_err() {
+                    break;
+                }
+                match res {
+                    Ok(pf) => {
+                        let actual_sec = clamp_actual_second(pf.actual_second, sec, duration);
+                        this.store_anchor_and_maybe_promote(actual_sec, pf.frame);
+                    }
+                    Err(
+                        DecodeError::Cancelled
+                        | DecodeError::Closed
+                        | DecodeError::Media(_)
+                        | DecodeError::DeadlineExceeded,
+                    ) => break,
+                    Err(DecodeError::PreviewPending) => {}
+                }
+            }
+        });
+    }
+
+    pub fn update_seek_hover(&self, local_x: f32, page_pos: Point<Points>, win_width: f32) {
+        self.ingest_played_frames();
+
+        let state = self.player_state.get_untracked();
+        let Some(curr_path) = self.current.get_untracked() else {
+            self.hide_seek_preview();
+            return;
+        };
+        let bounds = self.seek_bounds.get_untracked();
+        let track_w = bounds.size.width.0;
+        if !state.loaded || state.duration <= 0.0 || track_w <= 16.0 {
+            self.hide_seek_preview();
+            return;
+        }
+
+        let inset = 6.0_f32;
+        let fraction = ((local_x - inset) / (track_w - 2.0 * inset).max(1.0)).clamp(0.0, 1.0);
+        // Sample once per whole second; cap at last whole second to avoid seeking into audio tail.
+        let max_sec = (state.duration as u32).saturating_sub(1);
+        let second = ((fraction as f64 * state.duration) as u32).min(max_sec);
+
+        let left = (page_pos.x.0 - 112.0).clamp(8.0, (win_width - 232.0).max(8.0));
+        let top = (page_pos.y.0 - 172.0).max(8.0);
+        let bar_top = if bounds.origin.y.0 > 20.0 {
+            (bounds.origin.y.0 - 166.0).max(8.0)
+        } else {
+            top
+        };
+
+        let was_visible = self.preview_visible.get_untracked();
+        self.preview_x.set(left);
+        self.preview_y.set(bar_top);
+
+        let mut stamp_changed = false;
+        let mut tracker = self.preview_tracker.borrow_mut();
+        if !was_visible || tracker.stamp.is_none() {
+            let now_stamp = CachedFileStamp::read(&curr_path);
+            if tracker.stamp != now_stamp {
+                tracker.reset_all();
+                tracker.stamp = now_stamp;
+                stamp_changed = true;
+            }
+        }
+
+        if was_visible && tracker.active_second == Some(second) {
+            return;
+        }
+
+        tracker.cancel_inflight();
+        tracker.active_second = Some(second);
+        self.preview_second.set(second);
+
+        if let Some(exact_frame) = tracker.cache.get_exact(second) {
+            tracker.displayed_distance = Some(0);
+            drop(tracker);
+            self.preview_bridge.set_frame(Some(exact_frame));
+            if !was_visible {
+                self.preview_visible.set(true);
+            }
+            if stamp_changed {
+                self.maybe_start_presampling(&curr_path, state.duration);
+            }
+            return;
+        }
+
+        if let Some((near_sec, near_frame)) = tracker.cache.get_nearest(second) {
+            tracker.displayed_distance = Some(near_sec.abs_diff(second));
+            self.preview_bridge.set_frame(Some(near_frame));
+        } else {
+            tracker.displayed_distance = None;
+            self.preview_bridge.set_frame(None);
+        }
+
+        let Some(decoder) = self.decoder.clone() else {
+            drop(tracker);
+            if !was_visible {
+                self.preview_visible.set(true);
+            }
+            return;
+        };
+
+        let req_id = tracker.request_id;
+        let cancel = CancelToken::new();
+        tracker.hover_cancel = Some(cancel.clone());
+        drop(tracker);
+
+        if !was_visible {
+            self.preview_visible.set(true);
+        }
+        if stamp_changed {
+            self.maybe_start_presampling(&curr_path, state.duration);
+        }
+
+        let tracker_rc = Rc::clone(&self.preview_tracker);
+        let preview_bridge = self.preview_bridge.clone();
+        let path_for_task = curr_path;
+        spawn(async move {
+            // 0 ms on initial bar entry; 18 ms light debounce while scrubbing across seconds.
+            if was_visible {
+                timer(Duration::from_millis(18)).await;
+            }
+            if cancel.check().is_err() {
+                return;
+            }
+            let work_token = cancel.child_with_timeout(Duration::from_secs(8));
+            let res: Result<PreviewFrame, DecodeError> = blocking(move || {
+                decoder.preview_frame(&work_token, &path_for_task, second as f64)
+            })
+            .await
+            .unwrap_or_else(|e| Err(DecodeError::Media(e.to_string())));
+
+            if cancel.check().is_err() {
+                return;
+            }
+            let mut tracker = tracker_rc.borrow_mut();
+            if tracker.request_id != req_id || tracker.active_second != Some(second) {
+                return;
+            }
+            if let Ok(pf) = res {
+                tracker.cache.insert_exact(second, pf.frame.clone());
+                tracker.displayed_distance = Some(0);
+                drop(tracker);
+                preview_bridge.set_frame(Some(pf.frame));
+            }
+        });
+    }
+
+    pub fn hide_seek_preview(&self) {
+        if self.preview_visible.get_untracked() {
+            self.preview_visible.set(false);
+        }
+        self.preview_tracker.borrow_mut().cancel_inflight();
+    }
+
+    pub fn shutdown(&self) {
+        self.hide_seek_preview();
+        self.preview_tracker.borrow_mut().reset_all();
+        self.preview_bridge.set_frame(None);
+        self.save();
+        if let Some(decoder) = &self.decoder {
+            decoder.close();
+        }
+        self.bridge.shutdown();
+        set_active_bridge(None);
+        set_active_preview_bridge(None);
+    }
+
+    pub fn preview_time_label(&self) -> String {
+        clock(self.preview_second.get() as f64)
+    }
+}
+
+fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
+    let raw = uri.strip_prefix("file://").unwrap_or(uri);
+    if raw.is_empty() {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(raw.len());
+    let src = raw.as_bytes();
+    let mut i = 0;
+    while i < src.len() {
+        if src[i] == b'%'
+            && i + 2 < src.len()
+            && let Ok(hex) = std::str::from_utf8(&src[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex, 16)
+        {
+            bytes.push(val);
+            i += 3;
+            continue;
+        }
+        bytes.push(src[i]);
+        i += 1;
+    }
+    String::from_utf8(bytes).ok().map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_frame(tag: u8) -> SharedFrame {
+        SharedFrame {
+            seq: 0,
+            width: 4,
+            height: 4,
+            stride: 16,
+            bytes: Arc::new(vec![tag; 64]),
+        }
+    }
+
+    #[test]
+    fn seek_preview_cache_tiers_nearest_tiebreak_and_fifo_eviction() {
+        let mut cache = SeekPreviewCache::default();
+        assert!(cache.get_nearest(10).is_none());
+
+        // Anchors at 10 and 20
+        cache.insert_anchor(10, dummy_frame(10));
+        cache.insert_anchor(20, dummy_frame(20));
+        // Equal distance (15 -> 10 or 20): tie-break to smaller second (10)
+        let (sec, frame) = cache.get_nearest(15).expect("nearest");
+        assert_eq!(sec, 10);
+        assert_eq!(frame.bytes[0], 10);
+
+        // Exact frame at same second overrides anchor on lookup
+        cache.insert_anchor(12, dummy_frame(112));
+        cache.insert_exact(12, dummy_frame(212));
+        assert_eq!(cache.get_exact(12).unwrap().bytes[0], 212);
+        assert_eq!(cache.get_nearest(12).unwrap().1.bytes[0], 212);
+
+        // Fill exact cache past MAX_EXACT_FRAMES (64) and verify FIFO eviction preserves anchors
+        for s in 100..170_u32 {
+            cache.insert_exact(s, dummy_frame((s % 250) as u8));
+        }
+        // `12` and early entries `100..106` should have been evicted from exact
+        assert!(cache.get_exact(12).is_none());
+        assert!(cache.get_exact(105).is_none());
+        assert!(cache.get_exact(107).is_some());
+        assert!(cache.get_exact(169).is_some());
+        // Anchors (10, 12, 20) must remain intact
+        assert!(cache.has_second(10));
+        assert!(cache.has_second(12));
+        assert!(cache.has_second(20));
+
+        // Updating an existing exact entry in place does not evict others
+        cache.insert_exact(107, dummy_frame(99));
+        assert_eq!(cache.get_exact(107).unwrap().bytes[0], 99);
+        assert!(cache.get_exact(108).is_some());
+
+        cache.clear();
+        assert!(cache.get_nearest(10).is_none());
+        assert!(!cache.has_second(10));
+    }
+
+    #[test]
+    fn presample_seconds_covers_edge_durations_and_long_movies() {
+        assert!(presample_seconds(0.0, 32).is_empty());
+        assert!(presample_seconds(-5.0, 32).is_empty());
+        assert!(presample_seconds(f64::NAN, 32).is_empty());
+        assert_eq!(presample_seconds(0.5, 32), vec![0]);
+        assert_eq!(presample_seconds(1.8, 32), vec![0]);
+        assert_eq!(
+            presample_seconds(10.0, 32),
+            vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+        );
+
+        let long = presample_seconds(7200.0, 32);
+        assert_eq!(long.len(), 32);
+        assert_eq!(long.first().copied(), Some(0));
+        assert_eq!(long.last().copied(), Some(7199));
+        assert!(long.windows(2).all(|w| w[0] < w[1]));
+    }
+}

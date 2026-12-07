@@ -1,0 +1,1935 @@
+//! Fixed Apple Dark Liquid Glass design tokens, optical specular shadows,
+//! ambient backdrop, and capsule/floating-island controls built on `nsh_core`
+//! and `nsh_base` with zero external theme polling.
+
+use std::{
+    cell::{Cell, RefCell},
+    time::Duration,
+};
+
+use nsh_base::{
+    Anchor, SelectEvent, SelectValue, Theme as BaseTheme, ToastManager, ToastMotion, ToastOptions,
+    ToastStackState, ToastTransitionStatus, toast_stack,
+};
+use nsh_core::{
+    color::Hsla,
+    element::{IntoProp, LayoutTransition},
+    geometry::Axis,
+    platform::Appearance,
+    prelude::*,
+    time::now,
+};
+use nsh_omarchy::{self as om, IconName, tokens};
+
+// ---- Fixed Apple Dark Liquid Glass Theme ----------------------------------
+
+/// Locks GoBox permanently to the fixed Apple Dark Liquid Glass palette and
+/// installs all semantic design tokens into NSH without watching any external
+/// Omarchy theme configuration.
+pub fn init_liquid_glass_theme() {
+    set_color_scheme(Appearance::Dark);
+
+    let mut t = BaseTheme::default();
+    let set_solid = |t: &mut BaseTheme, name: &str, hex: u32| {
+        let c: Hsla = rgb(hex).to_hsla();
+        t.set_color(name, AdaptiveColor::new(c, c));
+    };
+    let set_alpha = |t: &mut BaseTheme, name: &str, hex_rgba: u32| {
+        let c: Hsla = rgba(hex_rgba).to_hsla();
+        t.set_color(name, AdaptiveColor::new(c, c));
+    };
+
+    // Deep cinema midnight canvas & cool translucent glass surfaces.
+    set_solid(&mut t, "background", 0x070a12);
+    set_alpha(&mut t, "surface", 0x131c_2ec4);
+    set_alpha(&mut t, "card", 0x131c_2ec4);
+    set_alpha(&mut t, "secondary", 0x131c_2ec4);
+    set_alpha(&mut t, "popover", 0x1018_29ee);
+    set_alpha(&mut t, "inset", 0x0407_0e8c);
+    set_alpha(&mut t, "muted", 0x0407_0e8c);
+    set_alpha(&mut t, "sidebar", 0x1119_2ac0);
+
+    // Ice-white typography hierarchy.
+    set_solid(&mut t, "foreground", 0xdbe4f0);
+    set_solid(&mut t, "card-foreground", 0xdbe4f0);
+    set_solid(&mut t, "popover-foreground", 0xdbe4f0);
+    set_solid(&mut t, "secondary-foreground", 0xdbe4f0);
+    set_solid(&mut t, "sidebar-foreground", 0xdbe4f0);
+    set_solid(&mut t, "bright", 0xf8fafc);
+    set_solid(&mut t, "accent-foreground", 0xf8fafc);
+    set_solid(&mut t, "text-secondary", 0x8896ab);
+    set_solid(&mut t, "muted-foreground", 0x8896ab);
+
+    // Apple Glacier Ice Blue accent & translucent glass borders/fills.
+    set_solid(&mut t, "omarchy-accent", 0x2e9bff);
+    set_solid(&mut t, "primary", 0x2e9bff);
+    set_solid(&mut t, "ring", 0x2e9bff);
+    set_solid(&mut t, "on-accent", 0xffffff);
+    set_solid(&mut t, "primary-foreground", 0xffffff);
+    set_alpha(&mut t, "selection", 0xffff_ff22);
+    set_alpha(&mut t, "accent", 0xffff_ff22);
+    set_alpha(&mut t, "border", 0xffff_ff20);
+    set_alpha(&mut t, "input", 0xffff_ff24);
+
+    // Apple dark system semantic colors.
+    set_solid(&mut t, "danger", 0xff5b6e);
+    set_solid(&mut t, "destructive", 0xff5b6e);
+    set_solid(&mut t, "warning", 0xffb84d);
+    set_solid(&mut t, "success", 0x34d399);
+
+    set_solid(&mut t, "chart-1", 0x2e9bff);
+    set_solid(&mut t, "chart-2", 0x5ac8fa);
+    set_solid(&mut t, "chart-3", 0x818cf8);
+    set_solid(&mut t, "chart-4", 0xffb84d);
+    set_solid(&mut t, "chart-5", 0x34d399);
+
+    t.set_number("radius", RADIUS_MD);
+    set_tokens(t.into_tokens());
+}
+
+// ---- Geometry & Liquid Glass Optical Tokens -------------------------------
+
+pub const RADIUS_SM: f32 = 8.0;
+pub const RADIUS_MD: f32 = 10.0;
+pub const RADIUS_LG: f32 = 14.0;
+pub const RADIUS_XL: f32 = 18.0;
+pub const RADIUS_GLASS: f32 = 20.0;
+pub const RADIUS_FULL: f32 = 9999.0;
+
+pub fn glass_canvas() -> AdaptiveColor {
+    rgb(0x070a12).into()
+}
+
+pub fn glass_island_bg() -> AdaptiveColor {
+    rgba(0x1119_2ac2).into()
+}
+
+pub fn glass_card_bg() -> AdaptiveColor {
+    rgba(0x131c_2eae).into()
+}
+
+pub fn glass_dock_bg() -> AdaptiveColor {
+    rgba(0x0c14_24dc).into()
+}
+
+pub fn glass_popover_bg() -> AdaptiveColor {
+    rgba(0x1018_29ee).into()
+}
+
+pub fn glass_inset_bg() -> AdaptiveColor {
+    rgba(0x0407_0e88).into()
+}
+
+pub fn glass_border() -> AdaptiveColor {
+    rgba(0xffff_ff24).into()
+}
+
+pub fn glass_border_strong() -> AdaptiveColor {
+    rgba(0xffff_ff3a).into()
+}
+
+pub fn glass_hairline() -> AdaptiveColor {
+    rgba(0xffff_ff18).into()
+}
+
+pub fn glass_accent() -> AdaptiveColor {
+    rgb(0x2e9bff).into()
+}
+
+pub fn glass_accent_bright() -> AdaptiveColor {
+    rgb(0x5ac8fa).into()
+}
+
+pub fn glass_accent_text() -> AdaptiveColor {
+    rgb(0xe4f5ff).into()
+}
+
+/// Subtle multi-orb cool midnight aurora backdrop layered beneath the floating
+/// Liquid Glass chrome (pure GSK radial gradients, zero offscreen readbacks).
+pub fn ambient_backdrop() -> View {
+    view()
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .pointer_events(PointerEvents::None)
+        .child(
+            view()
+                .absolute()
+                .top(px(-220.0))
+                .left(px(-160.0))
+                .w(px(780.0))
+                .h(px(620.0))
+                .rounded(px(RADIUS_FULL))
+                .bg_radial()
+                .gradient_from(rgba(0x0a84_ff26))
+                .gradient_via(rgba(0x1d4e_d80d))
+                .gradient_to(rgba(0x070a_1200)),
+        )
+        .child(
+            view()
+                .absolute()
+                .top(px(-180.0))
+                .right(px(-140.0))
+                .w(px(700.0))
+                .h(px(540.0))
+                .rounded(px(RADIUS_FULL))
+                .bg_radial()
+                .gradient_from(rgba(0x38bd_f81e))
+                .gradient_via(rgba(0x0284_c70a))
+                .gradient_to(rgba(0x070a_1200)),
+        )
+        .child(
+            view()
+                .absolute()
+                .bottom(px(-260.0))
+                .left(px(260.0))
+                .w(px(860.0))
+                .h(px(480.0))
+                .rounded(px(RADIUS_FULL))
+                .bg_radial()
+                .gradient_from(rgba(0x6366_f116))
+                .gradient_via(rgba(0x1e3a_8a08))
+                .gradient_to(rgba(0x070a_1200)),
+        )
+}
+
+/// Reusable Liquid Glass settings/content panel with diagonal frosted sheen
+/// and crisp top specular rim highlight.
+pub fn glass_panel(title: impl Into<SharedString>) -> View {
+    view()
+        .p(px(tokens::SPACE_4 + 2.0))
+        .gap(px(tokens::SPACE_2))
+        .rounded(px(RADIUS_XL))
+        .bg(glass_card_bg())
+        .bg_linear(deg(155.0))
+        .gradient_from(rgba(0xffff_ff14))
+        .gradient_via(rgba(0xffff_ff05))
+        .gradient_to(rgba(0x0a84_ff0a))
+        .border(px(tokens::BORDER))
+        .border_color(glass_border())
+        .shadow(glass_card_shadow())
+        .child(
+            text(title.into())
+                .pb(px(tokens::SPACE_1))
+                .text_size(px(tokens::TEXT_LG))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tokens::bright),
+        )
+}
+
+// ---- Expressive Motion Tokens & Specs -------------------------------------
+
+pub fn motion_duration(ms: f32) -> f32 {
+    if reduce_motion() { 0.0 } else { ms }
+}
+
+/// Applies `spring` easing unless reduced motion is active, in which case
+/// transitions snap immediately (`duration(0.0)`).
+pub fn apply_spring_ease(
+    s: nsh_core::element::StyleRefinement,
+    spring: Spring,
+) -> nsh_core::element::StyleRefinement {
+    if reduce_motion() {
+        s.duration(0.0)
+    } else {
+        s.ease_spring(spring)
+    }
+}
+
+/// Bouncy spring with noticeable overshoot for popups, icons, and toggles.
+pub fn spring_bouncy() -> Spring {
+    Spring::new(260.0).damping_ratio(0.68)
+}
+
+/// Snappy spring for lively control entrances and value transitions.
+pub fn spring_snappy() -> Spring {
+    Spring::new(220.0).damping_ratio(0.76)
+}
+
+/// Nearly critically damped spring for smooth height reveal without clipping bounce.
+pub fn spring_reveal() -> Spring {
+    Spring::new(220.0).damping_ratio(0.88)
+}
+
+pub fn stagger_enter_spec() -> MotionSpec {
+    MotionSpec::default()
+        .values(MotionChannel::Opacity, [0.0, 1.0])
+        .values(MotionChannel::TranslateY, [14.0, 0.0])
+        .values(MotionChannel::Scale, [0.88, 1.0])
+        .spring(spring_snappy())
+}
+
+pub fn stagger_exit_spec() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(140.0).easing(Easing::EaseIn))
+        .values(MotionChannel::Opacity, [1.0, 0.0])
+        .values(MotionChannel::TranslateY, [0.0, 10.0])
+        .values(MotionChannel::Scale, [1.0, 0.92])
+}
+
+pub fn value_label_enter_spec() -> MotionSpec {
+    MotionSpec::default()
+        .values(MotionChannel::Opacity, [0.0, 1.0])
+        .values(MotionChannel::TranslateY, [10.0, 0.0])
+        .spring(spring_snappy())
+}
+
+pub fn confirm_pulse_spec() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(260.0).easing(Easing::EaseInOut)).track(
+        MotionChannel::Scale,
+        [
+            Keyframe::at(0.0, 1.0),
+            Keyframe::at(0.35, 1.055),
+            Keyframe::at(0.7, 0.985),
+            Keyframe::at(1.0, 1.0),
+        ],
+    )
+}
+
+pub fn toggle_bounce_spec() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(280.0).easing(Easing::EaseOut)).track(
+        MotionChannel::Scale,
+        [
+            Keyframe::at(0.0, 1.0),
+            Keyframe::at(0.3, 0.88),
+            Keyframe::at(0.65, 1.14),
+            Keyframe::at(1.0, 1.0),
+        ],
+    )
+}
+
+/// Subtle vertical lift-and-fade used when switching main views from the sidebar.
+pub fn page_enter_spec() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(160.0).easing(Easing::EaseOut))
+        .values(MotionChannel::Opacity, [0.0, 1.0])
+        .values(MotionChannel::TranslateY, [8.0, 0.0])
+}
+
+/// Scroll offset (in points) past which the floating "回到顶部" button appears.
+pub const BACK_TO_TOP_THRESHOLD: f32 = 240.0;
+
+/// Scroll offset (in points) past which a fixed page header shows its bottom divider.
+pub const HEADER_DIVIDER_THRESHOLD: f32 = 4.0;
+
+fn action_press_pulse_spec() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(220.0).easing(Easing::EaseOut)).track(
+        MotionChannel::Scale,
+        [
+            Keyframe::at(0.0, 0.96),
+            Keyframe::at(0.45, 1.035),
+            Keyframe::at(0.78, 0.992),
+            Keyframe::at(1.0, 1.0),
+        ],
+    )
+}
+
+fn action_icon_pop_spec() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(240.0).easing(Easing::EaseOut))
+        .track(
+            MotionChannel::Scale,
+            [
+                Keyframe::at(0.0, 0.92),
+                Keyframe::at(0.45, 1.18),
+                Keyframe::at(0.78, 0.97),
+                Keyframe::at(1.0, 1.0),
+            ],
+        )
+        .track(
+            MotionChannel::TranslateY,
+            [
+                Keyframe::at(0.0, 1.0),
+                Keyframe::at(0.45, -1.5),
+                Keyframe::at(1.0, 0.0),
+            ],
+        )
+}
+
+fn clear_btn_enter_spec() -> MotionSpec {
+    MotionSpec::default()
+        .values(MotionChannel::Opacity, [0.0, 1.0])
+        .values(MotionChannel::Scale, [0.65, 1.0])
+        .spring(spring_snappy())
+}
+
+fn clear_btn_exit_spec() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(120.0).easing(Easing::EaseIn))
+        .values(MotionChannel::Opacity, [1.0, 0.0])
+        .values(MotionChannel::Scale, [1.0, 0.65])
+}
+
+fn back_to_top_enter_spec() -> MotionSpec {
+    MotionSpec::default()
+        .values(MotionChannel::Opacity, [0.0, 1.0])
+        .values(MotionChannel::TranslateY, [10.0, 0.0])
+        .values(MotionChannel::Scale, [0.88, 1.0])
+        .spring(spring_snappy())
+}
+
+fn back_to_top_exit_spec() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(140.0).easing(Easing::EaseIn))
+        .values(MotionChannel::Opacity, [1.0, 0.0])
+        .values(MotionChannel::TranslateY, [0.0, 8.0])
+        .values(MotionChannel::Scale, [1.0, 0.9])
+}
+
+/// Vertical scroll container with native desktop smooth mouse-wheel gliding
+/// (`smoothWheel`). Keeps platform-adaptive wheel step height and default
+/// edge bounce, and automatically respects system `reduce_motion`.
+pub fn smooth_scroll() -> Scroll {
+    scroll().smooth_wheel(true)
+}
+
+/// Programmatically scrolls `scroll_ref` back to the top, animated unless
+/// reduced motion is active.
+pub fn scroll_to_top(scroll_ref: ElementRef) {
+    scroll_ref.scroll_to(Point::default(), !reduce_motion());
+}
+
+/// Smooth-scrolls `scroll_ref` to the top whenever `tick` increments after
+/// initial mount (e.g. re-clicking the active sidebar item).
+pub fn bind_scroll_to_top(scroll_ref: ElementRef, tick: Signal<u64>) {
+    let seen = stored(untracked(|| tick.get()));
+    effect(move || {
+        let current = tick.get();
+        if seen.replace(current) != current {
+            scroll_to_top(scroll_ref);
+        }
+    });
+}
+
+/// Smooth-scrolling container with a floating circular "回到顶部" button that
+/// lifts into view once scrolled past [`BACK_TO_TOP_THRESHOLD`] points.
+pub fn smooth_scroll_with_back_to_top(
+    scroll_ref: ElementRef,
+    test_id: Option<&'static str>,
+    content: impl IntoElement,
+) -> View {
+    smooth_scroll_with_back_to_top_inner(scroll_ref, test_id, None, content)
+}
+
+/// Same as [`smooth_scroll_with_back_to_top`], while also updating `scrolled`
+/// once the vertical scroll offset passes [`HEADER_DIVIDER_THRESHOLD`].
+pub fn smooth_scroll_with_back_to_top_tracking(
+    scroll_ref: ElementRef,
+    test_id: Option<&'static str>,
+    scrolled: Signal<bool>,
+    content: impl IntoElement,
+) -> View {
+    smooth_scroll_with_back_to_top_inner(scroll_ref, test_id, Some(scrolled), content)
+}
+
+fn smooth_scroll_with_back_to_top_inner(
+    scroll_ref: ElementRef,
+    test_id: Option<&'static str>,
+    scrolled: Option<Signal<bool>>,
+    content: impl IntoElement,
+) -> View {
+    let show_top = signal(false);
+    let mounted = signal(false);
+    let shown = stored(false);
+    let generation = stored(0u64);
+    let btn_motion = motion();
+
+    effect(move || {
+        let visible = show_top.get();
+        untracked(|| {
+            if shown.replace(visible) == visible {
+                return;
+            }
+            let current = generation.get().wrapping_add(1);
+            generation.replace(current);
+            if visible {
+                mounted.set(true);
+                btn_motion.play(back_to_top_enter_spec());
+            } else if reduce_motion() {
+                btn_motion.stop();
+                mounted.set(false);
+            } else {
+                btn_motion.play(back_to_top_exit_spec());
+                drop(set_timeout(Duration::from_millis(150), move || {
+                    if generation.get() == current {
+                        mounted.set(false);
+                    }
+                }));
+            }
+        });
+    });
+
+    cleanup(move || {
+        btn_motion.stop();
+    });
+
+    let mut scroller = smooth_scroll()
+        .flex_1()
+        .min_h(px(0.0))
+        .element_ref(&scroll_ref)
+        .event_throttle(32.0)
+        .on_scroll(move |e: &ScrollEvent| {
+            let next_top = e.offset.y.0 > BACK_TO_TOP_THRESHOLD;
+            if show_top.get_untracked() != next_top {
+                show_top.set(next_top);
+            }
+            if let Some(scrolled_sig) = scrolled {
+                let next_scrolled = e.offset.y.0 > HEADER_DIVIDER_THRESHOLD;
+                if scrolled_sig.get_untracked() != next_scrolled {
+                    scrolled_sig.set(next_scrolled);
+                }
+            }
+        })
+        .child(content);
+
+    if let Some(id) = test_id {
+        scroller = scroller.test_id(id);
+    }
+
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .relative()
+        .child(scroller)
+        .child(
+            view()
+                .absolute()
+                .right(px(tokens::SPACE_4))
+                .bottom(px(tokens::SPACE_4))
+                .pointer_events(move || {
+                    if show_top.get() {
+                        PointerEvents::Auto
+                    } else {
+                        PointerEvents::None
+                    }
+                })
+                .bind_motion(&btn_motion)
+                .child(when(mounted, move || {
+                    view()
+                        .size(px(40.0))
+                        .rounded(px(RADIUS_FULL))
+                        .bg(glass_popover_bg())
+                        .bg_linear(deg(155.0))
+                        .gradient_from(rgba(0xffff_ff20))
+                        .gradient_to(rgba(0x0a84_ff10))
+                        .border(px(tokens::BORDER))
+                        .border_color(glass_border_strong())
+                        .shadow(popover_shadow())
+                        .items_center()
+                        .justify_center()
+                        .text_color(tokens::bright)
+                        .cursor_pointer()
+                        .transition_all()
+                        .style_with(|s| apply_spring_ease(s, spring_snappy()))
+                        .hover(|s| {
+                            s.bg(rgba(0x1624_3cf2))
+                                .border_color(rgba(0x7dd3_fc80))
+                                .text_color(glass_accent_bright())
+                                .scale(1.06)
+                        })
+                        .active(|s| s.bg(rgba(0x0a84_ff38)).scale(0.92))
+                        .accessible(true)
+                        .role(AccessibilityRole::Button)
+                        .label("回到顶部")
+                        .test_id("back-to-top")
+                        .on_press(move |_: &PressEvent| scroll_to_top(scroll_ref))
+                        .child(om::icon(IconName::ArrowUp))
+                })),
+        )
+}
+
+/// Drives staggered enter/exit animations across `motions` whenever `open`
+/// toggles, matching reveal containers that mount content only once opened.
+pub fn bind_stagger_reveal<const N: usize>(
+    open: impl Fn() -> bool + 'static,
+    motions: [Motion; N],
+) {
+    let running = stored(None::<Animation>);
+    // Reveal containers mount content only after `open` turns true, so start
+    // `was_open` at `false` to ensure the very first open plays the stagger.
+    let was_open = stored(false);
+
+    if untracked(&open) && !reduce_motion() {
+        for m in motions {
+            m.value(MotionChannel::Opacity).set(0.0);
+            m.value(MotionChannel::TranslateY).set(14.0);
+            m.value(MotionChannel::Scale).set(0.88);
+        }
+    }
+
+    effect(move || {
+        let is_open = open();
+        untracked(|| {
+            if was_open.replace(is_open) == is_open {
+                return;
+            }
+            if let Some(anim) = running.replace(None) {
+                anim.stop();
+            }
+            let reduced = reduce_motion();
+            if is_open {
+                if !reduced {
+                    for m in motions {
+                        m.value(MotionChannel::Opacity).set(0.0);
+                        m.value(MotionChannel::TranslateY).set(14.0);
+                        m.value(MotionChannel::Scale).set(0.88);
+                    }
+                }
+                let interval = if reduced { 0.0 } else { 35.0 };
+                let anim = Animation::stagger(
+                    interval,
+                    motions.map(|m| m.animation(stagger_enter_spec())),
+                );
+                let _ = anim.start();
+                running.replace(Some(anim));
+            } else {
+                let interval = if reduced { 0.0 } else { 20.0 };
+                let anim = Animation::stagger_from(
+                    interval,
+                    StaggerFrom::Last,
+                    motions.map(|m| m.animation(stagger_exit_spec())),
+                );
+                let _ = anim.start();
+                running.replace(Some(anim));
+            }
+        });
+    });
+
+    cleanup(move || {
+        if let Some(anim) = running.replace(None) {
+            anim.stop();
+        }
+    });
+}
+
+/// Horizontally reveals/collapses `content` with the same `spring_reveal`
+/// clipped layout animation that `nsh_base::collapsible` uses vertically.
+pub fn horizontal_reveal<E: IntoElement + 'static>(
+    open: Memo<bool>,
+    content: impl Fn() -> E + 'static,
+) -> impl IntoElement {
+    let region = element_ref();
+    let initial = untracked(|| open.get());
+    let mounted = signal(initial);
+    let shown = stored(initial);
+    let generation = stored(0u64);
+
+    effect(move || {
+        let is_open = open.get();
+        untracked(|| {
+            if shown.replace(is_open) == is_open {
+                return;
+            }
+            let current = generation.get().wrapping_add(1);
+            generation.replace(current);
+            let animated = !reduce_motion();
+            let transition = LayoutTransition::spring(spring_reveal());
+            if animated {
+                region.animate_layout(transition);
+            }
+            if is_open || !animated {
+                mounted.set(is_open);
+                return;
+            }
+            drop(set_timeout(
+                Duration::from_millis(transition.run_ms() as u64),
+                move || {
+                    if generation.get() == current {
+                        mounted.set(false);
+                    }
+                },
+            ));
+        });
+    });
+
+    view()
+        .element_ref(&region)
+        .flex_shrink_0()
+        .min_h(px(0.0))
+        .overflow_hidden()
+        .accessibility_elements_hidden(move || !open.get())
+        .style_with(move |s| {
+            if open.get() {
+                s
+            } else {
+                s.w(px(0.0)).pointer_events(PointerEvents::None)
+            }
+        })
+        .child(when(mounted, content))
+}
+
+pub fn glass_island_shadow() -> [BoxShadow; 4] {
+    [
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(1.0),
+            blur: px(0.0),
+            spread: px(0.0),
+            color: rgba(0xffff_ff30).into(),
+            inset: true,
+        },
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(1.0),
+            blur: px(14.0),
+            spread: px(-2.0),
+            color: rgba(0xbce0_ff14).into(),
+            inset: true,
+        },
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(14.0),
+            blur: px(34.0),
+            spread: px(-6.0),
+            color: rgba(0x0000_0078).into(),
+            inset: false,
+        },
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(2.0),
+            blur: px(8.0),
+            spread: px(0.0),
+            color: rgba(0x0000_0044).into(),
+            inset: false,
+        },
+    ]
+}
+
+pub fn glass_card_shadow() -> [BoxShadow; 2] {
+    [
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(1.0),
+            blur: px(0.0),
+            spread: px(0.0),
+            color: rgba(0xffff_ff24).into(),
+            inset: true,
+        },
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(6.0),
+            blur: px(18.0),
+            spread: px(-4.0),
+            color: rgba(0x0000_0048).into(),
+            inset: false,
+        },
+    ]
+}
+
+pub fn card_hover_shadow() -> [BoxShadow; 3] {
+    [
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(1.0),
+            blur: px(0.0),
+            spread: px(0.0),
+            color: rgba(0xdaf0_ff42).into(),
+            inset: true,
+        },
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(0.0),
+            blur: px(14.0),
+            spread: px(-4.0),
+            color: rgba(0x38bd_f81c).into(),
+            inset: true,
+        },
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(12.0),
+            blur: px(28.0),
+            spread: px(-4.0),
+            color: rgba(0x0000_0068).into(),
+            inset: false,
+        },
+    ]
+}
+
+pub fn glass_pill_shadow() -> [BoxShadow; 2] {
+    [
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(1.0),
+            blur: px(0.0),
+            spread: px(0.0),
+            color: rgba(0xffff_ff2a).into(),
+            inset: true,
+        },
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(2.0),
+            blur: px(8.0),
+            spread: px(-2.0),
+            color: rgba(0x0000_003c).into(),
+            inset: false,
+        },
+    ]
+}
+
+pub fn glass_primary_pill_shadow() -> [BoxShadow; 3] {
+    [
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(1.0),
+            blur: px(0.0),
+            spread: px(0.0),
+            color: rgba(0xd8f3_ff58).into(),
+            inset: true,
+        },
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(-1.0),
+            blur: px(10.0),
+            spread: px(0.0),
+            color: rgba(0x0a84_ff2a).into(),
+            inset: true,
+        },
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(4.0),
+            blur: px(16.0),
+            spread: px(-3.0),
+            color: rgba(0x0a84_ff46).into(),
+            inset: false,
+        },
+    ]
+}
+
+pub fn glass_dock_shadow() -> [BoxShadow; 1] {
+    [BoxShadow {
+        offset_x: px(0.0),
+        offset_y: px(1.0),
+        blur: px(0.0),
+        spread: px(0.0),
+        color: rgba(0xffff_ff22).into(),
+        inset: true,
+    }]
+}
+
+pub fn floating_shadow() -> [BoxShadow; 3] {
+    [
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(1.0),
+            blur: px(0.0),
+            spread: px(0.0),
+            color: rgba(0xffff_ff34).into(),
+            inset: true,
+        },
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(12.0),
+            blur: px(30.0),
+            spread: px(-5.0),
+            color: rgba(0x0000_006c).into(),
+            inset: false,
+        },
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(2.0),
+            blur: px(8.0),
+            spread: px(0.0),
+            color: rgba(0x0000_0036).into(),
+            inset: false,
+        },
+    ]
+}
+
+pub fn popover_shadow() -> [BoxShadow; 3] {
+    [
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(1.0),
+            blur: px(0.0),
+            spread: px(0.0),
+            color: rgba(0xffff_ff3a).into(),
+            inset: true,
+        },
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(16.0),
+            blur: px(36.0),
+            spread: px(-6.0),
+            color: rgba(0x0000_0082).into(),
+            inset: false,
+        },
+        BoxShadow {
+            offset_x: px(0.0),
+            offset_y: px(3.0),
+            blur: px(10.0),
+            spread: px(0.0),
+            color: rgba(0x0000_0048).into(),
+            inset: false,
+        },
+    ]
+}
+
+// ---- Header Action Buttons & Search Field ---------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionButtonVariant {
+    Secondary,
+    TintedPrimary,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionIconHover {
+    Tilt,
+    Lift,
+    Spin,
+}
+
+/// Expressive `CONTROL_LG` (`32px`) action button with translucent tinted-primary
+/// or outline-secondary styling, hover icon micro-motion, tactile press shrink,
+/// and a spring release pulse that respects `reduce_motion()`.
+pub fn action_button(
+    label: impl Into<SharedString>,
+    test_id: Option<&'static str>,
+    variant: ActionButtonVariant,
+    icon_hover: ActionIconHover,
+    icon: impl IntoElement,
+    disabled: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let label: SharedString = label.into();
+    let disabled = computed(disabled);
+    let btn_motion = motion();
+    let icon_motion = motion();
+
+    cleanup(move || {
+        btn_motion.stop();
+        icon_motion.stop();
+    });
+
+    let mut icon_wrap = view()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .transition_transform()
+        .style_with(move |s| apply_spring_ease(s, spring_bouncy()));
+
+    icon_wrap = match icon_hover {
+        ActionIconHover::Tilt => icon_wrap.group_hover(|s| s.scale(1.12).rotate(deg(-6.0))),
+        ActionIconHover::Lift => icon_wrap.group_hover(|s| s.scale(1.12).translate_y(px(-1.0))),
+        ActionIconHover::Spin => icon_wrap.group_hover(|s| s.rotate(deg(90.0))),
+    };
+
+    let mut btn = nsh_base::button()
+        .group()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .h(px(tokens::CONTROL_LG))
+        .px(px(tokens::SPACE_3 + 2.0))
+        .gap(px(6.0))
+        .rounded(px(RADIUS_FULL))
+        .border(px(tokens::BORDER))
+        .text_size(px(tokens::TEXT_MD))
+        .cursor_pointer()
+        .accessibility_label(Some(label.clone()))
+        .disabled(move || disabled.get())
+        .transition()
+        .style_with(move |s| apply_spring_ease(s, spring_snappy()))
+        .focus_visible(|s| {
+            s.outline(px(tokens::FOCUS_BORDER))
+                .outline_color(glass_accent_bright())
+                .border_color(glass_accent_bright())
+        })
+        .disabled_style(|s| {
+            s.opacity(0.42)
+                .bg(AdaptiveColor::TRANSPARENT)
+                .border_color(glass_hairline())
+                .text_color(tokens::disabled)
+        });
+
+    btn = match variant {
+        ActionButtonVariant::TintedPrimary => btn
+            .font_weight(FontWeight::MEDIUM)
+            .bg(rgba(0x0a84_ff30))
+            .bg_linear(deg(150.0))
+            .gradient_from(rgba(0x5ac8_fa3c))
+            .gradient_via(rgba(0x2490_ff22))
+            .gradient_to(rgba(0x0a66_e62a))
+            .border_color(rgba(0x7dd3_fc80))
+            .text_color(glass_accent_text())
+            .shadow(glass_primary_pill_shadow())
+            .hover(|s| {
+                s.bg(rgba(0x0a84_ff4a))
+                    .border_color(rgba(0xbae6_fdad))
+                    .text_color(white())
+            })
+            .active(|s| {
+                s.bg(rgba(0x0a84_ff62))
+                    .border_color(glass_accent_bright())
+                    .scale(0.95)
+            }),
+        ActionButtonVariant::Secondary => btn
+            .bg(rgba(0xffff_ff0d))
+            .bg_linear(deg(155.0))
+            .gradient_from(rgba(0xffff_ff18))
+            .gradient_to(rgba(0xffff_ff04))
+            .border_color(glass_border())
+            .text_color(tokens::foreground)
+            .shadow(glass_pill_shadow())
+            .hover(|s| {
+                s.bg(rgba(0xffff_ff1c))
+                    .border_color(glass_border_strong())
+                    .text_color(tokens::bright)
+            })
+            .active(|s| {
+                s.bg(rgba(0xffff_ff28))
+                    .border_color(rgba(0x7dd3_fc70))
+                    .scale(0.95)
+            }),
+    };
+
+    if let Some(id) = test_id {
+        btn = btn.test_id(id);
+    }
+
+    btn = btn
+        .on_press(move || {
+            if !reduce_motion() {
+                btn_motion.stop();
+                icon_motion.stop();
+                let _ = btn_motion.play(action_press_pulse_spec());
+                let _ = icon_motion.play(action_icon_pop_spec());
+            }
+            on_press();
+        })
+        .child(view().bind_motion(&icon_motion).child(icon_wrap.child(icon)))
+        .child(text(label).number_of_lines(1));
+
+    view()
+        .flex_shrink_0()
+        .self_center()
+        .bind_motion(&btn_motion)
+        .child(btn)
+}
+
+/// Unified `CONTROL_LG` (`32px`) search field with leading search glyph and a
+/// spring-animated clear button when the query is non-empty.
+pub fn search_input(
+    test_id: &'static str,
+    clear_test_id: &'static str,
+    placeholder: &'static str,
+    accessibility_label: &'static str,
+    value: impl Fn() -> SharedString + Copy + 'static,
+    on_change: impl Fn(&SharedString) + Clone + 'static,
+) -> impl IntoElement {
+    let has_text = computed(move || !value().is_empty());
+    let clear_mounted = signal(untracked(|| has_text.get()));
+    let was_shown = stored(untracked(|| has_text.get()));
+    let generation = stored(0u64);
+    let clear_motion = motion();
+
+    effect(move || {
+        let visible = has_text.get();
+        untracked(|| {
+            if was_shown.replace(visible) == visible {
+                return;
+            }
+            let current = generation.get().wrapping_add(1);
+            generation.replace(current);
+            if visible {
+                clear_mounted.set(true);
+                clear_motion.stop();
+                if !reduce_motion() {
+                    let _ = clear_motion.play(clear_btn_enter_spec());
+                } else {
+                    clear_motion.value(MotionChannel::Opacity).set(1.0);
+                    clear_motion.value(MotionChannel::Scale).set(1.0);
+                }
+            } else if reduce_motion() {
+                clear_motion.stop();
+                clear_mounted.set(false);
+            } else {
+                clear_motion.stop();
+                let _ = clear_motion.play(clear_btn_exit_spec());
+                drop(set_timeout(Duration::from_millis(130), move || {
+                    if generation.get() == current {
+                        clear_mounted.set(false);
+                    }
+                }));
+            }
+        });
+    });
+
+    cleanup(move || {
+        clear_motion.stop();
+    });
+
+    let on_clear = on_change.clone();
+
+    view()
+        .flex_row()
+        .items_center()
+        .w_full()
+        .h(px(tokens::CONTROL_LG))
+        .px(px(tokens::SPACE_3))
+        .gap(px(6.0))
+        .rounded(px(RADIUS_FULL))
+        .border(px(tokens::BORDER))
+        .border_color(glass_border())
+        .bg(rgba(0x0b12_20a8))
+        .bg_linear(deg(180.0))
+        .gradient_from(rgba(0xffff_ff0c))
+        .gradient_to(rgba(0xffff_ff02))
+        .shadow(glass_pill_shadow())
+        .transition_colors()
+        .duration(move || motion_duration(tokens::DURATION_FAST))
+        .hover(|s| s.bg(rgba(0x121c_30c4)).border_color(glass_border_strong()))
+        .focus_within(|s| {
+            s.bg(rgba(0x1320_38d8))
+                .border_color(rgba(0x5ac8_fa99))
+        })
+        .child(
+            view()
+                .flex_shrink_0()
+                .text_color(move || {
+                    if has_text.get() {
+                        tokens::accent()
+                    } else {
+                        tokens::secondary()
+                    }
+                })
+                .transition_colors()
+                .duration(move || motion_duration(tokens::DURATION_FAST))
+                .child(om::icon(IconName::Search).size(14.0)),
+        )
+        .child(
+            nsh_base::input()
+                .test_id(test_id)
+                .label(accessibility_label)
+                .placeholder(placeholder)
+                .flex_1()
+                .min_w(px(0.0))
+                .h_full()
+                .bg(AdaptiveColor::TRANSPARENT)
+                .text_size(px(tokens::TEXT_MD))
+                .text_color(tokens::foreground)
+                .placeholder_color(move || color(tokens::secondary()))
+                .caret_color(move || color(tokens::accent()))
+                .selection_color(move || color(tokens::text_selection()))
+                .value(move || value().to_string())
+                .on_change(move |text: &str| on_change(&SharedString::from(text.to_owned()))),
+        )
+        .child(
+            view()
+                .flex_shrink_0()
+                .pointer_events(move || {
+                    if has_text.get() {
+                        PointerEvents::Auto
+                    } else {
+                        PointerEvents::None
+                    }
+                })
+                .bind_motion(&clear_motion)
+                .child(when(clear_mounted, move || {
+                    let on_clear = on_clear.clone();
+                    nsh_base::button()
+                        .test_id(clear_test_id)
+                        .accessibility_label("清除搜索")
+                        .size(px(20.0))
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(RADIUS_FULL))
+                        .border(px(tokens::BORDER))
+                        .border_color(AdaptiveColor::TRANSPARENT)
+                        .bg(AdaptiveColor::TRANSPARENT)
+                        .text_color(tokens::secondary)
+                        .cursor_pointer()
+                        .transition()
+                        .style_with(move |s| apply_spring_ease(s, spring_snappy()))
+                        .hover(|s| {
+                            s.bg(tokens::hover_fill)
+                                .text_color(tokens::bright)
+                                .scale(1.08)
+                        })
+                        .active(|s| s.bg(tokens::pressed_fill).scale(0.90))
+                        .focus_visible(|s| s.border_color(tokens::focus_border))
+                        .on_press(move || on_clear(&SharedString::from("")))
+                        .child(om::icon(IconName::X).size(12.0))
+                })),
+        )
+}
+
+// ---- Floating Liquid Glass Navigation Sidebar -----------------------------
+
+/// Floating Liquid Glass navigation island with a native spring-gliding
+/// capsule pill indicator across sections (`nsh_base::tabs` + `View::follow`),
+/// preserving keyboard navigation and accessibility roles.
+pub fn sidebar(
+    accessibility_label: impl Into<SharedString>,
+    header: impl IntoElement,
+    footer: impl IntoElement,
+    sections: impl IntoIterator<Item = impl IntoElement>,
+) -> View {
+    let list = nsh_base::tabs()
+        .orientation(Some(Axis::Vertical))
+        .gap(px(2.0))
+        .indicator_style(|s| {
+            s.left(px(tokens::SPACE_2))
+                .right(px(tokens::SPACE_2))
+                .rounded(px(RADIUS_FULL))
+                .bg(rgba(0xffff_ff1e))
+                .border(px(tokens::BORDER))
+                .border_color(rgba(0xffff_ff26))
+                .shadow(glass_pill_shadow())
+        })
+        .children(sections);
+
+    view()
+        .h_full()
+        .flex_shrink_0()
+        .pl(px(tokens::SPACE_3))
+        .py(px(tokens::SPACE_3))
+        .pr(px(tokens::SPACE_1))
+        .child(
+            view()
+                .role(AccessibilityRole::Navigation)
+                .label(accessibility_label.into())
+                .w(px(216.0))
+                .flex_1()
+                .min_h(px(0.0))
+                .gap(px(tokens::SPACE_2))
+                .py(px(tokens::SPACE_3))
+                .rounded(px(RADIUS_GLASS))
+                .border(px(tokens::BORDER))
+                .border_color(glass_border())
+                .bg(glass_island_bg())
+                .bg_linear(deg(155.0))
+                .gradient_from(rgba(0xffff_ff18))
+                .gradient_via(rgba(0xffff_ff06))
+                .gradient_to(rgba(0x0a84_ff0e))
+                .shadow(glass_island_shadow())
+                .child(header)
+                .child(smooth_scroll().flex_1().min_h(px(0.0)).child(list))
+                .child(footer),
+        )
+}
+
+/// A titled section inside [`sidebar`].
+pub fn sidebar_section(
+    title: impl Into<SharedString>,
+    first: bool,
+    items: impl IntoIterator<Item = impl IntoElement>,
+) -> View {
+    view()
+        .gap(px(1.0))
+        .child(
+            text(title.into())
+                .px(px(tokens::SPACE_3))
+                .pt(px(if first {
+                    tokens::SPACE_2
+                } else {
+                    tokens::SPACE_4
+                }))
+                .pb(px(tokens::SPACE_1))
+                .text_size(px(tokens::TEXT_XS))
+                .font_weight(FontWeight::BOLD)
+                .text_color(tokens::secondary),
+        )
+        .children(items)
+}
+
+/// One navigation row inside [`sidebar_section`] with tactile press shrink and
+/// an icon bounce when entering the selected state.
+pub fn sidebar_item(
+    label: impl Into<SharedString>,
+    icon_name: IconName,
+    selected: impl Fn() -> bool + 'static,
+    disabled: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let label: SharedString = label.into();
+    let selected = computed(selected);
+    let disabled = computed(disabled);
+    let icon_motion = motion();
+    let was_selected = stored(untracked(|| selected.get()));
+
+    effect(move || {
+        let is_sel = selected.get();
+        untracked(|| {
+            if !was_selected.replace(is_sel) && is_sel {
+                let _ = icon_motion.play(toggle_bounce_spec());
+            }
+        });
+    });
+
+    cleanup(move || {
+        icon_motion.stop();
+    });
+
+    nsh_base::tab()
+        .selected(move || selected.get())
+        .disabled(move || disabled.get())
+        .accessibility_label(Some(label.clone()))
+        .on_press(move |_: &()| on_press())
+        .flex_row()
+        .items_center()
+        .gap(px(tokens::SPACE_2))
+        .h(px(30.0))
+        .mx(px(tokens::SPACE_2))
+        .px(px(tokens::SPACE_3 - 2.0))
+        .rounded(px(RADIUS_FULL))
+        .cursor_pointer()
+        .text_color(tokens::foreground)
+        .transition()
+        .style_with(move |s| apply_spring_ease(s, spring_snappy()))
+        .hover(|s| s.bg(rgba(0xffff_ff10)).text_color(tokens::bright))
+        .active(|s| s.bg(rgba(0xffff_ff1c)).scale(0.97))
+        .focus_visible(|s| {
+            s.bg(rgba(0xffff_ff14))
+                .outline(px(tokens::FOCUS_BORDER))
+                .outline_color(glass_accent_bright())
+        })
+        .selected_style(|s| s.text_color(tokens::bright))
+        .disabled_style(|s| {
+            s.bg(AdaptiveColor::TRANSPARENT)
+                .text_color(tokens::disabled)
+        })
+        .child(
+            view()
+                .bind_motion(&icon_motion)
+                .text_color(move || {
+                    if disabled.get() {
+                        tokens::disabled()
+                    } else if selected.get() {
+                        glass_accent_bright()
+                    } else {
+                        tokens::secondary()
+                    }
+                })
+                .transition_colors()
+                .duration(move || motion_duration(180.0))
+                .child(om::icon(icon_name)),
+        )
+        .child(
+            text(label)
+                .flex_1()
+                .number_of_lines(1)
+                .text_size(px(tokens::TEXT_MD)),
+        )
+}
+
+// ---- Rounded Slider -------------------------------------------------------
+
+const SLIDER_RAIL: f32 = 4.0;
+const SLIDER_THUMB: f32 = 14.0;
+const SLIDER_THUMB_BORDER: f32 = 2.0;
+
+const SLIDER_RANGE_CLASS: &str = "bg-omarchy-accent disabled:bg-foreground/38";
+const SLIDER_THUMB_CLASS: &str = "border-bright bg-bright hover:bg-bright \
+     active:bg-omarchy-accent focus-visible:bg-omarchy-accent focus-visible:border-bright \
+     disabled:border-foreground/38";
+
+/// Pill-tracked, circular-thumb Liquid Glass slider.
+pub fn slider() -> nsh_base::SliderElement {
+    nsh_base::slider()
+        .flex_row()
+        .items_center()
+        .gap(px(tokens::SPACE_3))
+        .w_full()
+        .track_style(|s| {
+            s.flex_1()
+                .h(px(tokens::CONTROL_MD))
+                .justify_center()
+                .px(px(SLIDER_THUMB / 2.0))
+        })
+        .indicator_style(|s| {
+            s.h(px(SLIDER_RAIL))
+                .rounded(px(RADIUS_FULL))
+                .bg(rgba(0xffff_ff1e))
+        })
+        .range_class(SLIDER_RANGE_CLASS)
+        .range_style(|s| {
+            s.rounded(px(RADIUS_FULL))
+                .transition_colors()
+                .duration(tokens::DURATION_FAST)
+        })
+        .thumb_class(SLIDER_THUMB_CLASS)
+        .thumb_style(|s| {
+            s.w(px(SLIDER_THUMB))
+                .h(px(SLIDER_THUMB))
+                .rounded(px(RADIUS_FULL))
+                .border(px(SLIDER_THUMB_BORDER))
+                .shadow(glass_pill_shadow())
+                .transition_colors()
+                .duration(tokens::DURATION_FAST)
+        })
+}
+
+// ---- Rounded Select -------------------------------------------------------
+
+const SELECT_LIST_MAX_HEIGHT: f32 = 224.0;
+
+fn to_base_items(items: &[om::SelectItem]) -> Vec<nsh_base::SelectItem> {
+    items
+        .iter()
+        .map(|item| {
+            let mut base = nsh_base::SelectItem::new(item.value.clone(), item.label.clone())
+                .disabled(item.disabled);
+            if let Some(group) = &item.group {
+                base = base.group(group.clone());
+            }
+            base
+        })
+        .collect()
+}
+
+/// Compact rounded dropdown select (`CONTROL_SM` trigger, `RADIUS_LG` shadowed
+/// popup, `RADIUS_SM` rows) compatible with `om::SelectItem`, with expressive
+/// popup entrance/exit, chevron spring rotation, and value-change feedback.
+pub fn select<M>(
+    items: impl IntoProp<Vec<om::SelectItem>, M>,
+    value: impl Fn() -> Option<SharedString> + Clone + 'static,
+    placeholder: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    on_change: impl Fn(&SharedString) + 'static,
+) -> impl IntoElement {
+    let items: Prop<Vec<om::SelectItem>> = items.into_prop().into();
+    let placeholder: SharedString = placeholder.into();
+    let label: SharedString = label.into();
+
+    let shown = {
+        let value = value.clone();
+        computed(move || {
+            let chosen = value()?;
+            items.with(|list| {
+                list.iter()
+                    .find(|item| item.value == chosen)
+                    .map(|item| item.label.clone())
+            })
+        })
+    };
+
+    let is_open = signal(false);
+    let select_motion = motion();
+    let label_motion = motion();
+    let prev_label = stored(None::<Option<SharedString>>);
+
+    effect(move || {
+        let next = shown.get();
+        untracked(|| {
+            match prev_label.replace(Some(next.clone())) {
+                None => {}
+                Some(prev) if prev == next => {}
+                Some(_) => {
+                    if !reduce_motion() {
+                        label_motion.value(MotionChannel::Opacity).set(0.0);
+                        label_motion.value(MotionChannel::TranslateY).set(10.0);
+                    }
+                    let _ = label_motion.play(value_label_enter_spec());
+                    let _ = select_motion.play(confirm_pulse_spec());
+                }
+            }
+        });
+    });
+
+    let trigger_placeholder = placeholder.clone();
+    let trigger = view()
+        .flex_row()
+        .items_center()
+        .gap(px(tokens::SPACE_2))
+        .h(px(tokens::CONTROL_SM + 2.0))
+        .px(px(tokens::SPACE_3 - 2.0))
+        .rounded(px(RADIUS_FULL))
+        .border_1()
+        .border_color(glass_border())
+        .bg(rgba(0xffff_ff0e))
+        .shadow(glass_pill_shadow())
+        .text_size(px(tokens::TEXT_SM))
+        .cursor_pointer()
+        .transition()
+        .duration(move || motion_duration(180.0))
+        .ease_out()
+        .hover(|s| {
+            s.bg(rgba(0xffff_ff1a))
+                .border_color(glass_border_strong())
+        })
+        .active(|s| s.bg(rgba(0xffff_ff26)).scale(0.96))
+        .focus_visible(|s| s.border_color(glass_accent_bright()))
+        .expanded(|s| s.border_color(glass_accent_bright()))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .bind_motion(&label_motion)
+                .child(
+                    text(move || shown.get().unwrap_or_else(|| trigger_placeholder.clone()))
+                        .number_of_lines(1)
+                        .text_color(move || {
+                            if shown.get().is_some() {
+                                tokens::foreground()
+                            } else {
+                                tokens::secondary()
+                            }
+                        }),
+                ),
+        )
+        .child(
+            om::icon(IconName::ChevronDown)
+                .size(14.0)
+                .text_color(move || {
+                    if is_open.get() {
+                        tokens::accent()
+                    } else {
+                        tokens::secondary()
+                    }
+                })
+                .rotate(move || deg(if is_open.get() { 180.0 } else { 0.0 }))
+                .transition()
+                .style_with(move |s| apply_spring_ease(s, spring_bouncy())),
+        );
+
+    let item_classes: SharedString = format!(
+        "{} focus:translate-x-1 {}",
+        tokens::classes::HIGHLIGHT,
+        tokens::classes::DISABLED
+    )
+    .into();
+
+    let select_el = nsh_base::select()
+        .w_full()
+        .offset(px(tokens::SPACE_1))
+        .cover(false)
+        .popup_style(|s| {
+            s.p(px(tokens::SPACE_1 + 2.0))
+                .rounded(px(RADIUS_XL))
+                .border_1()
+                .border_color(glass_border_strong())
+                .bg(glass_popover_bg())
+                .bg_linear(deg(160.0))
+                .gradient_from(rgba(0xffff_ff16))
+                .gradient_to(rgba(0x0a84_ff0a))
+                .text_color(tokens::foreground)
+                .shadow(popover_shadow())
+                .transition_all()
+                .duration(motion_duration(220.0))
+                .ease_bezier(0.34, 1.56, 0.64, 1.0)
+        })
+        .popup_starting_style(|s| s.opacity(0.0).scale(0.9).translate_y(px(6.0)))
+        .popup_ending_style(|s| {
+            s.opacity(0.0)
+                .scale(0.92)
+                .translate_y(px(4.0))
+                .duration(motion_duration(140.0))
+                .ease_in()
+        })
+        .list_style(|s| s.max_h(px(SELECT_LIST_MAX_HEIGHT)))
+        .item_class(item_classes)
+        .item_style(|s| {
+            s.flex_row()
+                .items_center()
+                .h(px(tokens::CONTROL_MD))
+                .px(px(tokens::SPACE_2))
+                .rounded(px(RADIUS_SM))
+                .text_size(px(tokens::TEXT_MD))
+                .text_color(tokens::foreground)
+                .transition()
+                .duration(motion_duration(140.0))
+                .ease_out()
+                .selected(|s| {
+                    s.bg(tokens::selected_fill)
+                        .text_color(tokens::bright)
+                        .translate_x(px(2.0))
+                })
+        })
+        .group_style(|s| {
+            s.px(px(tokens::SPACE_2))
+                .pt(px(tokens::SPACE_2))
+                .pb(px(tokens::SPACE_1))
+                .text_size(px(tokens::TEXT_XS))
+                .text_color(tokens::secondary)
+        })
+        .empty(
+            text("无匹配选项")
+                .px(px(tokens::SPACE_2))
+                .py(px(tokens::SPACE_2))
+                .text_size(px(tokens::TEXT_MD))
+                .text_color(tokens::secondary),
+        )
+        .trigger(trigger)
+        .items(move || items.with(|list| to_base_items(list)))
+        .value(move || SelectValue::Controlled(value()))
+        .placeholder(Some(placeholder))
+        .accessibility_label(Some(label))
+        .on_open_change(move |ev: &SelectEvent| {
+            if let SelectEvent::OpenChange(next, _) = ev {
+                is_open.set(*next);
+            }
+        })
+        .on_change(move |next: &Option<SharedString>| {
+            if let Some(next) = next {
+                on_change(next);
+            }
+        });
+
+    view()
+        .w_full()
+        .bind_motion(&select_motion)
+        .child(select_el)
+}
+
+// ---- Rounded Shortcut Keycaps ---------------------------------------------
+
+/// A keyboard shortcut chord rendered with `RADIUS_SM` keycaps.
+pub fn shortcut(keys: impl Into<SharedString>) -> View {
+    let keys = keys.into();
+    let parts: Vec<SharedString> = om::shortcut_label(&keys)
+        .split('-')
+        .filter(|k| !k.is_empty())
+        .map(|k| SharedString::from(k.to_owned()))
+        .collect();
+    let spoken = SharedString::from(parts.join(" "));
+
+    view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(tokens::SPACE_1))
+        .accessible(true)
+        .label(spoken)
+        .children(parts.into_iter().map(|key| {
+            view()
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .h(px(20.0))
+                .min_w(px(20.0))
+                .px(px(6.0))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(glass_border())
+                .bg(rgba(0xffff_ff0e))
+                .role(AccessibilityRole::KeyboardKey)
+                .child(
+                    text(key)
+                        .font_family(tokens::font_mono)
+                        .text_size(px(tokens::TEXT_XS))
+                        .text_color(tokens::foreground),
+                )
+        }))
+}
+
+// ---- Rounded Toaster ------------------------------------------------------
+
+const TOAST_TIMEOUT: Duration = Duration::from_secs(6);
+const TOAST_VISIBLE: usize = 3;
+const TOAST_WIDTH: f32 = 340.0;
+const TOAST_TICK: Duration = Duration::from_millis(50);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToastKind {
+    #[default]
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+impl ToastKind {
+    fn color(self) -> AdaptiveColor {
+        match self {
+            ToastKind::Info => tokens::accent(),
+            ToastKind::Success => tokens::success(),
+            ToastKind::Warning => tokens::warning(),
+            ToastKind::Error => tokens::danger(),
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            ToastKind::Info => IconName::Info,
+            ToastKind::Success => IconName::CircleCheck,
+            ToastKind::Warning => IconName::TriangleAlert,
+            ToastKind::Error => IconName::CircleAlert,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Toast {
+    title: SharedString,
+    description: Option<SharedString>,
+    kind: ToastKind,
+}
+
+impl Toast {
+    pub fn new(title: impl Into<SharedString>) -> Self {
+        Self {
+            title: title.into(),
+            description: None,
+            kind: ToastKind::Info,
+        }
+    }
+
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    pub fn info(self) -> Self {
+        Self {
+            kind: ToastKind::Info,
+            ..self
+        }
+    }
+
+    pub fn success(self) -> Self {
+        Self {
+            kind: ToastKind::Success,
+            ..self
+        }
+    }
+
+    pub fn warning(self) -> Self {
+        Self {
+            kind: ToastKind::Warning,
+            ..self
+        }
+    }
+
+    pub fn error(self) -> Self {
+        Self {
+            kind: ToastKind::Error,
+            ..self
+        }
+    }
+
+    fn resolved_timeout(&self) -> Option<Duration> {
+        match self.kind {
+            ToastKind::Error => None,
+            _ => Some(TOAST_TIMEOUT),
+        }
+    }
+}
+
+type ShownToast = (u64, Toast, ToastTransitionStatus);
+
+#[derive(Clone, Copy)]
+struct ToasterStore {
+    manager: Stored<ToastManager<u64, Toast>>,
+    shown: Signal<Vec<ShownToast>>,
+    next: Stored<u64>,
+    ticking: Stored<bool>,
+    state: ToastStackState,
+    owner: Owner,
+}
+
+fn toast_motion() -> ToastMotion {
+    ToastMotion {
+        duration: Duration::from_millis(tokens::DURATION_BASE as u64),
+        exit_duration: Duration::from_millis(tokens::DURATION_BASE as u64),
+        collapsed_peek: px(tokens::SPACE_2),
+        expanded_gap: px(tokens::SPACE_2),
+        ..ToastMotion::sonner()
+    }
+}
+
+impl ToasterStore {
+    fn new() -> Self {
+        Self {
+            manager: stored(ToastManager::new(toast_motion())),
+            shown: signal(Vec::new()),
+            next: stored(0),
+            ticking: stored(false),
+            state: ToastStackState::new(),
+            owner: Owner::current(),
+        }
+    }
+
+    fn show(&self, message: Toast) {
+        let id = self.next.with(|n| {
+            *n += 1;
+            *n
+        });
+        let options = ToastOptions::timeout(message.resolved_timeout());
+        self.manager.with(|m| m.push(id, message, options, now()));
+        self.sync();
+        self.tick_while_mounted();
+    }
+
+    fn dismiss(&self, id: u64) {
+        if self.manager.with(|m| m.dismiss(&id, now())) {
+            self.sync();
+        }
+    }
+
+    fn dismiss_newest(&self) {
+        let newest = self.manager.with(|m| {
+            m.iter()
+                .rev()
+                .find(|(_, _, status)| *status != ToastTransitionStatus::Ending)
+                .map(|(id, _, _)| *id)
+        });
+        if let Some(id) = newest {
+            self.dismiss(id);
+        }
+    }
+
+    fn sync(&self) {
+        let shown = self.manager.with(|m| {
+            m.visible(TOAST_VISIBLE)
+                .map(|(id, msg, status)| (*id, msg.clone(), status))
+                .collect::<Vec<_>>()
+        });
+        self.shown.set(shown);
+    }
+
+    fn tick_while_mounted(&self) {
+        if self.ticking.replace(true) {
+            return;
+        }
+        let this = *self;
+        self.owner.run(move || {
+            drop(spawn(async move {
+                loop {
+                    timer(TOAST_TICK).await;
+                    let paused = untracked(|| this.state.is_expanded());
+                    let advanced = this.manager.with(|m| m.advance(now(), paused));
+                    if advanced.changed {
+                        this.sync();
+                    }
+                    if this.manager.with(|m| m.is_empty()) {
+                        this.ticking.replace(false);
+                        break;
+                    }
+                }
+            }));
+        });
+    }
+
+    fn view(self) -> impl IntoElement {
+        let this = self;
+        overlay()
+            .right(px(tokens::SPACE_4))
+            .bottom(px(tokens::SPACE_4))
+            .w(px(TOAST_WIDTH))
+            .max_w(relative(1.0))
+            .child(
+                toast_stack()
+                    .placement(Anchor::BottomRight)
+                    .motion(toast_motion())
+                    .state(self.state)
+                    .on_cancel(move || this.dismiss_newest())
+                    .w_full()
+                    .child(each(
+                        self.shown,
+                        |(id, _, _): &ShownToast| *id,
+                        move |item, _| notice_view(this, item),
+                    )),
+            )
+    }
+}
+
+fn notice_view(store: ToasterStore, item: ReadSignal<ShownToast>) -> impl IntoElement {
+    let (id, message, _) = item.get_untracked();
+    let Toast {
+        title,
+        description,
+        kind,
+    } = message;
+    let spoken: SharedString = match &description {
+        Some(d) => format!("{title}. {d}").into(),
+        None => title.clone(),
+    };
+
+    nsh_base::toast()
+        .transition_status(move || item.get().2)
+        .accessibility_label(Some(spoken))
+        .on_dismiss_request(move || store.dismiss(id))
+        .flex_row()
+        .w_full()
+        .rounded(px(RADIUS_XL))
+        .border(px(tokens::BORDER))
+        .border_color(glass_border_strong())
+        .bg(glass_popover_bg())
+        .bg_linear(deg(155.0))
+        .gradient_from(rgba(0xffff_ff18))
+        .gradient_to(rgba(0x0a84_ff0c))
+        .text_color(tokens::foreground)
+        .shadow(floating_shadow())
+        .transition_all()
+        .duration(tokens::DURATION_BASE)
+        .starting_class("opacity-0 translate-y-2")
+        .ending_class("opacity-0 translate-x-4")
+        .swiping_class("transition-none")
+        .child(
+            view()
+                .pl(px(tokens::SPACE_3))
+                .pt(px(tokens::SPACE_3 + 2.0))
+                .child(
+                    om::icon(kind.icon())
+                        .size(16.0)
+                        .text_color(move || kind.color()),
+                ),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(px(tokens::SPACE_1))
+                .py(px(tokens::SPACE_3))
+                .pl(px(tokens::SPACE_2))
+                .child(
+                    text(title)
+                        .text_size(px(tokens::TEXT_MD))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(tokens::bright),
+                )
+                .child(description.map(|d| {
+                    text(d)
+                        .text_size(px(tokens::TEXT_SM))
+                        .text_color(tokens::secondary)
+                })),
+        )
+        .child(
+            view().p(px(tokens::SPACE_1)).child(
+                nsh_base::button()
+                    .on_press(move || store.dismiss(id))
+                    .accessibility_label("关闭通知")
+                    .w(px(tokens::CONTROL_SM))
+                    .h(px(tokens::CONTROL_SM))
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(RADIUS_SM))
+                    .border(px(tokens::BORDER))
+                    .border_color(AdaptiveColor::TRANSPARENT)
+                    .transition_colors()
+                    .duration(tokens::DURATION_FAST)
+                    .hover(|s| s.bg(tokens::hover_fill))
+                    .active(|s| s.bg(tokens::pressed_fill))
+                    .focus_visible(|s| s.border_color(tokens::focus_border))
+                    .child(
+                        om::icon(IconName::X)
+                            .size(14.0)
+                            .text_color(tokens::secondary),
+                    ),
+            ),
+        )
+}
+
+thread_local! {
+    static TOAST_STORE: Cell<Option<ToasterStore>> = const { Cell::new(None) };
+    static PENDING_TOASTS: RefCell<Vec<Toast>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn toast(message: Toast) {
+    match TOAST_STORE.get() {
+        Some(store) => store.show(message),
+        None => PENDING_TOASTS.with_borrow_mut(|p| p.push(message)),
+    }
+}
+
+pub fn toaster() -> impl IntoElement {
+    let store = ToasterStore::new();
+    TOAST_STORE.set(Some(store));
+    for message in PENDING_TOASTS.take() {
+        store.show(message);
+    }
+    cleanup(move || {
+        let _ = TOAST_STORE.try_with(|s| s.set(None));
+        let _ = PENDING_TOASTS.try_with(|p| p.borrow_mut().clear());
+    });
+    store.view()
+}

@@ -1,24 +1,28 @@
-.PHONY: build run test check e2e install uninstall
+.PHONY: build run demo test check package install uninstall
 
-GO ?= go
+CARGO ?= cargo
+NSH ?= nsh
 PREFIX ?= $(HOME)/.local
 
 build:
-	CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w" -o build/gobox .
+	mkdir -p build
+	$(CARGO) build --release
+	install -Dm755 target/release/gobox build/gobox
 
 run: build
 	./build/gobox $(ARGS)
 
+demo:
+	./scripts/demo.sh $(ARGS)
+
 test:
-	$(GO) test -count=1 ./...
+	$(CARGO) test
 
 check:
-	$(GO) vet ./...
-	python3 -m py_compile scripts/e2e.py
+	$(CARGO) clippy --all-targets -- -D warnings
 
-e2e:
-	CGO_ENABLED=0 $(GO) build -tags e2e -o build/gobox-e2e .
-	python3 scripts/e2e.py
+package:
+	$(NSH) package --target linux
 
 # User-level install: no sudo, and the Omarchy launcher picks up the desktop entry.
 install: build

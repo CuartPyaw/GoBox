@@ -1,0 +1,1850 @@
+//! GoBox — Local video player with a fixed Apple Dark Liquid Glass interface
+//! built on NSH and `libmpv`.
+
+pub mod icons;
+pub mod library;
+pub mod mpv;
+#[cfg(target_os = "linux")]
+pub mod platform_linux;
+pub mod player_bridge;
+pub mod state;
+pub mod ui;
+
+use std::path::Path;
+
+use icons::{MediaGlyph, glyph_button, media_svg, primary_glyph_button};
+use library::{Media, clock, thumbnail_key};
+use nsh_core::{
+    RevealOptions, ScrollAlignment,
+    desktop::WindowMode,
+    element::desktop::{current_window, window as app_window},
+    prelude::*,
+};
+use nsh_omarchy::{self as om, IconName, SelectItem, SliderValue, tokens};
+use serde_json::json;
+use state::{GoBoxController, current_config};
+
+#[native_module("gobox/native")]
+fn native(registry: &mut Registry) {
+    registry.register::<App>();
+}
+
+#[cfg(target_os = "linux")]
+#[native_components(linux)]
+pub fn register_linux_components(components: &nsh_platform_linux::Components) {
+    platform_linux::register_components(components);
+}
+
+#[component]
+pub fn App() -> impl IntoElement {
+    let cfg = current_config();
+    app_window()
+        .id("main")
+        .title("GoBox")
+        .default_size(size(px(1240.0), px(820.0)))
+        .content(move || build_window_content(cfg.clone()))
+}
+
+fn build_window_content(cfg: state::LaunchConfig) -> impl IntoElement {
+    // Lock GoBox permanently to the fixed Apple Dark Liquid Glass palette.
+    ui::init_liquid_glass_theme();
+
+    let win = current_window();
+    let ctrl = GoBoxController::new(cfg, win.clone());
+
+    {
+        let ctrl_close = ctrl.clone();
+        win.on_close_press(move |_| {
+            ctrl_close.shutdown();
+        });
+    }
+    {
+        let ctrl_mode = ctrl.clone();
+        win.on_mode_change(move |mode, _minimized| {
+            let is_fs = mode == WindowMode::FullScreen;
+            if ctrl_mode.fullscreen.get_untracked() != is_fs {
+                ctrl_mode.fullscreen.set(is_fs);
+            }
+        });
+    }
+
+    bind_shortcuts(&ctrl);
+
+    let ctrl_drop = ctrl.clone();
+    let ctrl_backdrop = ctrl.clone();
+    let ctrl_title = ctrl.clone();
+    let ctrl_side = ctrl.clone();
+    let ctrl_main = ctrl.clone();
+    let ctrl_page_anim = ctrl.clone();
+    let ctrl_mini = ctrl.clone();
+    let ctrl_preview = ctrl.clone();
+
+    let page_motion = motion();
+    let prev_page = stored(ctrl_page_anim.page.get_untracked());
+    effect(move || {
+        let next = ctrl_page_anim.page.get();
+        untracked(|| {
+            if prev_page.replace(next.clone()) == next {
+                return;
+            }
+            page_motion.stop();
+            if next.as_ref() == "正在播放" || reduce_motion() {
+                page_motion.value(MotionChannel::Opacity).set(1.0);
+                page_motion.value(MotionChannel::TranslateY).set(0.0);
+            } else {
+                page_motion.value(MotionChannel::Opacity).set(0.0);
+                page_motion.value(MotionChannel::TranslateY).set(8.0);
+                let _ = page_motion.play(ui::page_enter_spec());
+            }
+        });
+    });
+    cleanup(move || {
+        page_motion.stop();
+    });
+
+    view()
+        .relative()
+        .flex_1()
+        .bg(ui::glass_canvas())
+        .text_color(tokens::foreground)
+        .on_file_drop(move |ev: &FileDropEvent| {
+            ctrl_drop.handle_file_drop(&ev.uris);
+        })
+        .child(when(
+            move || !ctrl_backdrop.fullscreen.get(),
+            ui::ambient_backdrop,
+        ))
+        .child(when(
+            move || !ctrl_title.fullscreen.get(),
+            move || build_title_bar(ctrl_title.clone()),
+        ))
+        .child(
+            view()
+                .flex_1()
+                .flex_row()
+                .min_h(px(0.0))
+                .child(when(
+                    move || !ctrl_side.fullscreen.get(),
+                    move || build_sidebar(ctrl_side.clone()),
+                ))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .min_h(px(0.0))
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_h(px(0.0))
+                                .bind_motion(&page_motion)
+                                .child(dynamic(move || {
+                                    let page = ctrl_main.page.get();
+                                    match page.as_ref() {
+                                        "正在播放" => {
+                                            build_player_view(ctrl_main.clone()).into_element()
+                                        }
+                                        "设置" => {
+                                            build_settings_view(ctrl_main.clone()).into_element()
+                                        }
+                                        _ => build_library_view(ctrl_main.clone()).into_element(),
+                                    }
+                                })),
+                        )
+                        .child(when(
+                            move || {
+                                ctrl_mini.current.get().is_some()
+                                    && ctrl_mini.page.get().as_ref() != "正在播放"
+                            },
+                            move || build_mini_player(ctrl_mini.clone()),
+                        )),
+                ),
+        )
+        .child(when(
+            move || {
+                ctrl_preview.preview_visible.get()
+                    && ctrl_preview.page.get().as_ref() == "正在播放"
+            },
+            move || build_seek_preview_overlay(ctrl_preview.clone()),
+        ))
+        .child(ui::toaster())
+}
+
+fn bind_shortcuts(ctrl: &GoBoxController) {
+    let c = ctrl.clone();
+    on_key("mod+o", move |_| c.pick_media(false));
+
+    let c = ctrl.clone();
+    on_key("shift+mod+o", move |_| c.pick_media(true));
+
+    let c = ctrl.clone();
+    on_key("space", move |_| c.toggle_play());
+
+    let c = ctrl.clone();
+    on_key("k", move |_| c.toggle_play());
+
+    let c = ctrl.clone();
+    on_key("left", move |_| c.seek_by(-5.0));
+
+    let c = ctrl.clone();
+    on_key("right", move |_| c.seek_by(5.0));
+
+    let c = ctrl.clone();
+    on_key("up", move |_| {
+        let v = c.player_state.get_untracked().volume;
+        c.set_volume(v + 5.0);
+    });
+
+    let c = ctrl.clone();
+    on_key("down", move |_| {
+        let v = c.player_state.get_untracked().volume;
+        c.set_volume(v - 5.0);
+    });
+
+    let c = ctrl.clone();
+    on_key("m", move |_| c.cycle_mute());
+
+    // F11 is handled natively by NSH on Linux/Windows (`on_mode_change` syncs `fullscreen`);
+    // bind `F` as the single-key fullscreen toggle.
+    let c = ctrl.clone();
+    on_key("f", move |_| c.toggle_fullscreen());
+
+    let c = ctrl.clone();
+    on_key("escape", move |_| {
+        if c.fullscreen.get_untracked() {
+            c.toggle_fullscreen();
+        } else if c.page.get_untracked().as_ref() != "首页" {
+            c.navigate("首页");
+        }
+    });
+}
+
+// ---- TitleBar & Sidebar ---------------------------------------------------
+
+fn build_title_bar(ctrl: GoBoxController) -> impl IntoElement {
+    let ctrl_min = ctrl.clone();
+    let ctrl_max = ctrl.clone();
+    let ctrl_close = ctrl.clone();
+
+    om::title_bar()
+        .bg(AdaptiveColor::TRANSPARENT)
+        .border_color(ui::glass_hairline())
+        .title(move || {
+            if let Some(curr) = ctrl.current.get()
+                && let Some(item) = ctrl.items.get().into_iter().find(|m| m.path == curr)
+            {
+                return SharedString::from(format!("GoBox — {}", item.title));
+            }
+            SharedString::from("GoBox")
+        })
+        .child(view().flex_1())
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(tokens::SPACE_1))
+                .child(glyph_button(
+                    || MediaGlyph::WindowMin,
+                    "最小化",
+                    || false,
+                    || false,
+                    move || ctrl_min.minimize_window(),
+                ))
+                .child(glyph_button(
+                    || MediaGlyph::Maximize,
+                    "最大化",
+                    || false,
+                    || false,
+                    move || ctrl_max.toggle_maximize(),
+                ))
+                .child(
+                    om::icon_button(IconName::X, "关闭窗口")
+                        .small()
+                        .rounded(px(ui::RADIUS_FULL))
+                        .self_center()
+                        .on_press(move || ctrl_close.close_window()),
+                ),
+        )
+}
+
+fn build_sidebar(ctrl: GoBoxController) -> impl IntoElement {
+    let ctrl_count = ctrl.clone();
+    let page = ctrl.page;
+    let current = ctrl.current;
+
+    let nav_item = |target: &'static str, label: &'static str, icon: IconName, disabled: bool| {
+        let c_nav = ctrl.clone();
+        ui::sidebar_item(
+            label,
+            icon,
+            move || page.get().as_ref() == target,
+            move || disabled && current.get().is_none(),
+            move || c_nav.navigate(target),
+        )
+        .into_element()
+    };
+
+    let header = view()
+        .flex_row()
+        .items_center()
+        .gap(px(tokens::SPACE_2))
+        .px(px(tokens::SPACE_3))
+        .py(px(tokens::SPACE_1))
+        .child(
+            view()
+                .size(px(30.0))
+                .rounded(px(ui::RADIUS_MD))
+                .bg(rgb(0x0a84ff))
+                .bg_linear(deg(145.0))
+                .gradient_from(rgb(0x5ac8fa))
+                .gradient_via(rgb(0x2490ff))
+                .gradient_to(rgb(0x0a66e6))
+                .border(px(tokens::BORDER))
+                .border_color(rgba(0xd8f3ff66))
+                .shadow(ui::glass_primary_pill_shadow())
+                .items_center()
+                .justify_center()
+                .text_color(white())
+                .child(media_svg(MediaGlyph::Play, 14.0)),
+        )
+        .child(
+            view()
+                .gap(px(2.0))
+                .child(
+                    text("GoBox")
+                        .text_size(px(tokens::TEXT_LG))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(tokens::bright),
+                )
+                .child(om::caption("你的放映室")),
+        );
+
+    let footer = view()
+        .px(px(tokens::SPACE_3))
+        .pt(px(tokens::SPACE_1))
+        .child(
+            view()
+                .p(px(tokens::SPACE_3))
+                .gap(px(tokens::SPACE_1))
+                .rounded(px(ui::RADIUS_LG))
+                .bg(ui::glass_inset_bg())
+                .border(px(tokens::BORDER))
+                .border_color(ui::glass_hairline())
+                .child(om::body("留一点时间，给好故事。"))
+                .child(om::caption(move || {
+                    format!("{} 个本地视频", ctrl_count.items.get().len())
+                })),
+        );
+
+    ui::sidebar(
+        "主导航",
+        header,
+        footer,
+        [
+            ui::sidebar_section(
+                "媒体库",
+                true,
+                [
+                    nav_item("首页", "首页", IconName::Home, false),
+                    nav_item("视频库", "视频库", IconName::Folder, false),
+                    nav_item("最近播放", "最近播放", IconName::Calendar, false),
+                    nav_item("收藏", "收藏", IconName::Heart, false),
+                ],
+            ),
+            ui::sidebar_section(
+                "放映中",
+                false,
+                [nav_item("正在播放", "正在播放", IconName::Eye, true)],
+            ),
+            ui::sidebar_section(
+                "系统",
+                false,
+                [nav_item("设置", "设置与快捷键", IconName::Settings, false)],
+            ),
+        ],
+    )
+}
+
+// ---- Library / Home / Recent / Favorites View -----------------------------
+
+fn build_library_view(ctrl: GoBoxController) -> impl IntoElement {
+    let query_sig = ctrl.query;
+    let ctrl_q_scroll = ctrl.clone();
+    let ctrl_open = ctrl.clone();
+    let ctrl_folder = ctrl.clone();
+    let ctrl_busy = ctrl.clone();
+    let ctrl_grid = ctrl.clone();
+    let ctrl_page = ctrl.clone();
+    let ctrl_sub = ctrl.clone();
+    let ctrl_sec = ctrl.clone();
+    let ctrl_badge = ctrl.clone();
+
+    let scroll_ref = element_ref();
+    let scrolled = signal(false);
+    let busy_open = computed(move || ctrl_busy.busy.get());
+    ui::bind_scroll_to_top(scroll_ref, ctrl.scroll_top_tick);
+
+    let last_query = stored(untracked(|| ctrl_q_scroll.query.get()));
+    effect(move || {
+        let next = ctrl_q_scroll.query.get();
+        if last_query.with(|prev| *prev != next) {
+            last_query.replace(next);
+            ui::scroll_to_top(scroll_ref);
+        }
+    });
+
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .child(
+            view()
+                .test_id("library-header")
+                .flex_row()
+                .items_center()
+                .gap(px(tokens::SPACE_3))
+                .px(px(tokens::SPACE_6))
+                .pt(px(tokens::SPACE_6))
+                .pb(px(tokens::SPACE_4))
+                .border_b(px(tokens::BORDER))
+                .border_color(move || {
+                    if scrolled.get() {
+                        ui::glass_hairline()
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                })
+                .transition_colors()
+                .duration(move || ui::motion_duration(180.0))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .gap(px(tokens::SPACE_1))
+                        .child(om::heading(move || ctrl_page.page.get()))
+                        .child(om::caption(move || {
+                            SharedString::from(match ctrl_sub.page.get().as_ref() {
+                                "首页" => "关掉纷扰，打开一部好片。",
+                                "收藏" => "值得再看一次的精彩。",
+                                "最近播放" => "从上次停下的地方，继续。",
+                                _ => "你的所有视频，井井有条。",
+                            })
+                        })),
+                )
+                .child(ui::horizontal_reveal(busy_open, move || {
+                    view().pr(px(tokens::SPACE_1)).self_center().child(
+                        om::badge("正在导入…")
+                            .test_id("library-busy-badge")
+                            .primary()
+                            .rounded(px(ui::RADIUS_FULL))
+                            .px(px(tokens::SPACE_2))
+                            .self_center(),
+                    )
+                }))
+                .child(view().w(px(220.0)).flex_shrink_0().child(ui::search_input(
+                    "search-video",
+                    "clear-search",
+                    "搜索视频…",
+                    "搜索视频",
+                    move || query_sig.get(),
+                    move |text: &SharedString| {
+                        query_sig.set(text.clone());
+                    },
+                )))
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(tokens::SPACE_2))
+                        .child(ui::action_button(
+                            "添加文件夹",
+                            Some("add-folder-btn"),
+                            ui::ActionButtonVariant::Secondary,
+                            ui::ActionIconHover::Lift,
+                            media_svg(MediaGlyph::FolderPlus, 15.0),
+                            {
+                                let c = ctrl_folder.clone();
+                                move || c.busy.get()
+                            },
+                            move || ctrl_folder.pick_media(true),
+                        ))
+                        .child(ui::action_button(
+                            "打开视频",
+                            Some("open-video-btn"),
+                            ui::ActionButtonVariant::TintedPrimary,
+                            ui::ActionIconHover::Tilt,
+                            media_svg(MediaGlyph::Film, 15.0),
+                            {
+                                let c = ctrl_open.clone();
+                                move || c.busy.get()
+                            },
+                            move || ctrl_open.pick_media(false),
+                        )),
+                ),
+        )
+        .child(ui::smooth_scroll_with_back_to_top_tracking(
+            scroll_ref,
+            Some("library-scroll"),
+            scrolled,
+            view()
+                .px(px(tokens::SPACE_6))
+                .pt(px(tokens::SPACE_3))
+                .pb(px(tokens::SPACE_4))
+                .gap(px(tokens::SPACE_4))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(tokens::SPACE_2))
+                        .child(om::title(move || {
+                            SharedString::from(match ctrl_sec.page.get().as_ref() {
+                                "首页" => "最近添加与播放",
+                                "收藏" => "我的收藏",
+                                "最近播放" => "观看记录",
+                                _ => "全部视频",
+                            })
+                        }))
+                        .child(
+                            om::badge(move || {
+                                SharedString::from(format!("{}", ctrl_badge.filtered_items().len()))
+                            })
+                            .outline(true)
+                            .rounded(px(ui::RADIUS_FULL))
+                            .px(px(tokens::SPACE_2))
+                            .self_center(),
+                        ),
+                )
+                .child(dynamic(move || {
+                    let items = ctrl_grid.filtered_items();
+                    if items.is_empty() {
+                        build_empty_library(ctrl_grid.clone()).into_element()
+                    } else {
+                        let c = ctrl_grid.clone();
+                        view()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(tokens::SPACE_4))
+                            .p(px(2.0))
+                            .children(
+                                items
+                                    .into_iter()
+                                    .map(move |item| build_media_card(c.clone(), item)),
+                            )
+                            .into_element()
+                    }
+                })),
+        ))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(tokens::SPACE_2))
+                .px(px(tokens::SPACE_6))
+                .pt(px(tokens::SPACE_3))
+                .pb(px(tokens::SPACE_4))
+                .child(om::caption("本地文件 · 无需上传"))
+                .child(view().flex_1())
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(tokens::SPACE_4))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(tokens::SPACE_2))
+                                .child(om::caption("打开视频"))
+                                .child(ui::shortcut("mod-o")),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(tokens::SPACE_2))
+                                .child(om::caption("添加文件夹"))
+                                .child(ui::shortcut("mod-shift-o")),
+                        ),
+                ),
+        )
+}
+
+fn build_empty_library(ctrl: GoBoxController) -> impl IntoElement {
+    let page = ctrl.page.get();
+    let has_query = !ctrl.query.get().is_empty();
+    let title = if has_query {
+        "没有找到匹配的视频"
+    } else {
+        match page.as_ref() {
+            "收藏" => "收藏你想重温的片刻",
+            "最近播放" => "播放后，这里会留下足迹",
+            _ => "这里，还缺一部好片。",
+        }
+    };
+    let description = if has_query {
+        "换个关键词试试，或清除当前搜索条件。"
+    } else {
+        match page.as_ref() {
+            "收藏" => "在视频卡片上点击爱心，即可收藏到这里。",
+            "最近播放" => "开始观看任意视频后，会自动记录进度并显示在这里。",
+            _ => "从右上角打开视频、添加文件夹，或直接拖入本地文件。",
+        }
+    };
+
+    let emblem = if has_query {
+        om::icon(IconName::Search).size(20.0).into_element()
+    } else {
+        match page.as_ref() {
+            "收藏" => om::icon(IconName::Heart).size(20.0).into_element(),
+            "最近播放" => media_svg(MediaGlyph::History, 20.0).into_element(),
+            _ => media_svg(MediaGlyph::Film, 20.0).into_element(),
+        }
+    };
+
+    let mut container = view()
+        .flex_1()
+        .min_h(px(320.0))
+        .items_center()
+        .justify_center()
+        .gap(px(tokens::SPACE_3))
+        .py(px(tokens::SPACE_6))
+        .child(
+            view()
+                .size(px(48.0))
+                .rounded(px(ui::RADIUS_FULL))
+                .items_center()
+                .justify_center()
+                .bg(rgba(0xffff_ff0c))
+                .border(px(tokens::BORDER))
+                .border_color(ui::glass_hairline())
+                .text_color(tokens::secondary)
+                .child(emblem),
+        )
+        .child(
+            view()
+                .items_center()
+                .gap(px(tokens::SPACE_1))
+                .child(
+                    text(title)
+                        .text_size(px(tokens::TEXT_LG))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tokens::bright),
+                )
+                .child(om::caption(description)),
+        );
+
+    if has_query {
+        let query_sig = ctrl.query;
+        container = container.child(
+            view().pt(px(tokens::SPACE_1)).child(ui::action_button(
+                "清除搜索",
+                Some("empty-clear-search"),
+                ui::ActionButtonVariant::Secondary,
+                ui::ActionIconHover::Spin,
+                om::icon(IconName::X).size(14.0),
+                || false,
+                move || query_sig.set(SharedString::from("")),
+            )),
+        );
+    }
+
+    container
+}
+
+fn build_media_card(ctrl: GoBoxController, item: Media) -> impl IntoElement {
+    let key = thumbnail_key(&item);
+    let path_play = item.path.clone();
+    let path_fav = item.path.clone();
+    let path_queue = item.path.clone();
+    let is_fav = item.favorite;
+    let duration = item.duration;
+    let title_str = item.title.clone();
+
+    let ext = Path::new(&item.path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("VIDEO")
+        .to_uppercase();
+    let meta_text = if item.position > 0.0 {
+        format!("继续播放 · {}", clock(item.position))
+    } else {
+        format!("{ext} · {:.1} MB", item.size as f64 / 1_000_000.0)
+    };
+
+    let c_thumb = ctrl.clone();
+    let c_play = ctrl.clone();
+    let c_fav = ctrl.clone();
+    let c_queue = ctrl;
+
+    view()
+        .w(px(232.0))
+        .rounded(px(ui::RADIUS_XL))
+        .bg(ui::glass_card_bg())
+        .bg_linear(deg(158.0))
+        .gradient_from(rgba(0xffff_ff14))
+        .gradient_via(rgba(0xffff_ff04))
+        .gradient_to(rgba(0x0a84_ff0a))
+        .border(px(tokens::BORDER))
+        .border_color(ui::glass_border())
+        .shadow(ui::glass_card_shadow())
+        .transition()
+        .style_with(move |s| ui::apply_spring_ease(s, ui::spring_snappy()))
+        .hover(|s| {
+            s.border_color(rgba(0x7dd3_fc58))
+                .shadow(ui::card_hover_shadow())
+                .translate_y(px(-2.0))
+        })
+        .child(
+            view()
+                .w_full()
+                .h(px(130.0))
+                .rounded_t(px(ui::RADIUS_XL - tokens::BORDER))
+                .bg(ui::glass_inset_bg())
+                .items_center()
+                .justify_center()
+                .overflow_hidden()
+                .cursor_pointer()
+                .accessible(true)
+                .role(AccessibilityRole::Button)
+                .label(format!("播放 {}", item.title))
+                .active(|s| s.opacity(0.85))
+                .on_press(move |_: &PressEvent| {
+                    c_play.play_from_filtered(&path_play);
+                })
+                .child(dynamic(move || {
+                    if let Some(uri) = c_thumb.thumbs.get().get(&key).cloned() {
+                        image(uri)
+                            .w_full()
+                            .h_full()
+                            .object_fit(ResizeMode::Cover)
+                            .into_element()
+                    } else {
+                        view()
+                            .items_center()
+                            .justify_center()
+                            .text_color(tokens::secondary)
+                            .child(media_svg(MediaGlyph::Film, 28.0))
+                            .into_element()
+                    }
+                }))
+                .child(when(
+                    move || duration > 0.0,
+                    move || {
+                        view()
+                            .absolute()
+                            .right(px(8.0))
+                            .bottom(px(8.0))
+                            .px(px(8.0))
+                            .py(px(2.0))
+                            .rounded(px(ui::RADIUS_FULL))
+                            .bg(rgba(0x0509_14c4))
+                            .border(px(tokens::BORDER))
+                            .border_color(rgba(0xffff_ff26))
+                            .child(
+                                text(clock(duration))
+                                    .text_size(px(tokens::TEXT_XS))
+                                    .font_family(tokens::font_mono)
+                                    .text_color(white()),
+                            )
+                    },
+                )),
+        )
+        .child(
+            view()
+                .p(px(tokens::SPACE_3))
+                .gap(px(tokens::SPACE_1))
+                .child(
+                    text(title_str.clone())
+                        .text_size(px(tokens::TEXT_MD))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .text_color(tokens::bright),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(tokens::SPACE_1))
+                        .child(
+                            text(meta_text)
+                                .flex_1()
+                                .truncate()
+                                .text_size(px(tokens::TEXT_XS))
+                                .text_color(tokens::secondary),
+                        )
+                        .child(
+                            view()
+                                .text_color(move || {
+                                    if is_fav {
+                                        ui::glass_accent_bright()
+                                    } else {
+                                        tokens::secondary()
+                                    }
+                                })
+                                .child(
+                                    om::icon_button(IconName::Heart, format!("收藏 {}", item.title))
+                                        .small()
+                                        .rounded(px(ui::RADIUS_FULL))
+                                        .self_center()
+                                        .selected(is_fav)
+                                        .on_press(move || c_fav.toggle_favorite(&path_fav)),
+                                ),
+                        )
+                        .child(
+                            om::icon_button(IconName::Plus, format!("加入队列 {}", item.title))
+                                .small()
+                                .rounded(px(ui::RADIUS_FULL))
+                                .self_center()
+                                .on_press(move || c_queue.enqueue(&path_queue)),
+                        ),
+                ),
+        )
+}
+
+// ---- Now Playing View -----------------------------------------------------
+
+fn build_player_view(ctrl: GoBoxController) -> impl IntoElement {
+    let c_hdr_fs = ctrl.clone();
+    let c_hdr = ctrl.clone();
+    let c_stage = ctrl.clone();
+    let c_loaded = ctrl.clone();
+    let c_queue_vis = ctrl.clone();
+    let c_queue = ctrl.clone();
+    let c_tracks_vis = ctrl.clone();
+    let c_tracks = ctrl.clone();
+    let c_bar = ctrl;
+
+    let queue_open = computed(move || {
+        c_queue_vis.queue_visible.get()
+            && !c_queue_vis.fullscreen.get()
+            && window().width.0 >= 1050.0
+    });
+
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .child(when(
+            move || !c_hdr_fs.fullscreen.get(),
+            move || build_player_header(c_hdr.clone()),
+        ))
+        .child(
+            view()
+                .flex_1()
+                .flex_row()
+                .min_h(px(0.0))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .bg(rgb(0x05070c))
+                        .items_center()
+                        .justify_center()
+                        .overflow_hidden()
+                        .on_press(move |ev: &PressEvent| {
+                            if ev.clicks >= 2 {
+                                c_stage.toggle_fullscreen();
+                            }
+                        })
+                        .child(
+                            nsh_core::prelude::native("gobox.video")
+                                .w_full()
+                                .h_full()
+                                .prop("active", move || json!(c_loaded.current.get().is_some())),
+                        )
+                        .child(when(
+                            {
+                                let c = c_loaded.clone();
+                                move || !c.player_state.get().loaded
+                            },
+                            move || {
+                                view()
+                                    .absolute()
+                                    .inset_0()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(tokens::SPACE_3))
+                                    .pointer_events(PointerEvents::None)
+                                    .child(
+                                        view()
+                                            .text_color(tokens::accent)
+                                            .child(media_svg(MediaGlyph::Play, 44.0)),
+                                    )
+                                    .child(om::caption("正在准备画面…"))
+                            },
+                        )),
+                )
+                .child(ui::horizontal_reveal(queue_open, move || {
+                    build_queue_panel(c_queue.clone(), queue_open)
+                })),
+        )
+        .child(
+            nsh_base::collapsible()
+                .open(move || c_tracks_vis.tracks_visible.get())
+                .reveal(true)
+                .reveal_spring(Some(ui::spring_reveal()))
+                .content(build_tracks_bar(c_tracks.clone())),
+        )
+        .child(build_transport_bar(c_bar))
+}
+
+fn build_player_header(ctrl: GoBoxController) -> impl IntoElement {
+    let c_back = ctrl.clone();
+    let c_title = ctrl.clone();
+    let c_meta = ctrl.clone();
+    let c_open = ctrl.clone();
+    let queue_visible = ctrl.queue_visible;
+
+    view()
+        .h(px(54.0))
+        .px(px(tokens::SPACE_4))
+        .flex_row()
+        .items_center()
+        .gap(px(tokens::SPACE_3))
+        .bg(ui::glass_dock_bg())
+        .bg_linear(deg(180.0))
+        .gradient_from(rgba(0xffff_ff0e))
+        .gradient_to(rgba(0xffff_ff00))
+        .border_b(px(tokens::BORDER))
+        .border_color(ui::glass_hairline())
+        .child(
+            om::icon_button(IconName::ArrowLeft, "返回媒体库")
+                .rounded(px(ui::RADIUS_FULL))
+                .self_center()
+                .on_press(move || c_back.navigate("视频库")),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(px(2.0))
+                .child(
+                    text(move || {
+                        if let Some(curr) = c_title.current.get()
+                            && let Some(item) =
+                                c_title.items.get().into_iter().find(|m| m.path == curr)
+                        {
+                            return SharedString::from(item.title);
+                        }
+                        SharedString::from("选择一个视频开始播放")
+                    })
+                    .text_size(px(tokens::TEXT_MD))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
+                    .text_color(tokens::bright),
+                )
+                .child(om::caption(move || {
+                    let s = c_meta.player_state.get();
+                    if s.width > 0 && s.height > 0 {
+                        if s.codec.is_empty() {
+                            SharedString::from(format!("{} × {}", s.width, s.height))
+                        } else {
+                            SharedString::from(format!(
+                                "{} × {} · {}",
+                                s.width, s.height, s.codec
+                            ))
+                        }
+                    } else {
+                        SharedString::from("本地播放")
+                    }
+                })),
+        )
+        .child(
+            om::icon_button(IconName::Folder, "打开其他视频")
+                .rounded(px(ui::RADIUS_FULL))
+                .self_center()
+                .on_press(move || c_open.pick_media(false)),
+        )
+        .child(panel_toggle_button(
+            MediaGlyph::Queue,
+            "播放队列",
+            queue_visible,
+        ))
+}
+
+fn build_queue_panel(ctrl: GoBoxController, open: Memo<bool>) -> impl IntoElement {
+    let c_count = ctrl.clone();
+    let c_list = ctrl.clone();
+    let c_lib = ctrl;
+
+    let m_header = motion();
+    let m_list = motion();
+    let m_footer = motion();
+    ui::bind_stagger_reveal(move || open.get(), [m_header, m_list, m_footer]);
+
+    let last_revealed = stored(None::<String>);
+    effect(move || {
+        if !open.get() {
+            last_revealed.replace(None);
+        }
+    });
+
+    view()
+        .w(px(264.0))
+        .flex_1()
+        .min_h(px(0.0))
+        .flex_shrink_0()
+        .bg(ui::glass_island_bg())
+        .bg_linear(deg(160.0))
+        .gradient_from(rgba(0xffff_ff12))
+        .gradient_to(rgba(0x0a84_ff08))
+        .border_l(px(tokens::BORDER))
+        .border_color(ui::glass_hairline())
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .px(px(tokens::SPACE_4))
+                .py(px(tokens::SPACE_3))
+                .border_b(px(tokens::BORDER))
+                .border_color(ui::glass_hairline())
+                .bind_motion(&m_header)
+                .child(om::title("播放队列").flex_1())
+                .child(
+                    om::badge(move || {
+                        SharedString::from(format!("{}", c_count.queue.get().len()))
+                    })
+                    .outline(true)
+                    .rounded(px(ui::RADIUS_FULL))
+                    .px(px(tokens::SPACE_2))
+                    .self_center(),
+                ),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .bind_motion(&m_list)
+                .child(
+                    ui::smooth_scroll()
+                        .flex_1()
+                        .test_id("queue-scroll")
+                        .child(dynamic(move || {
+                            let queue = c_list.queue.get();
+                            let current = c_list.current.get();
+                            let all_items = c_list.items.get();
+                            let c = c_list.clone();
+
+                            view()
+                                .p(px(tokens::SPACE_2))
+                                .gap(px(tokens::SPACE_1))
+                                .children(queue.into_iter().enumerate().filter_map(|(idx, path)| {
+                                    let item = all_items.iter().find(|m| m.path == path)?;
+                                    let is_curr = current.as_deref() == Some(path.as_str());
+                                    let title = item.title.clone();
+                                    let play_path = path.clone();
+                                    let rm_path = path;
+                                    let c_play = c.clone();
+                                    let c_rm = c.clone();
+
+                                    let mut row = view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(tokens::SPACE_1));
+
+                                    if is_curr {
+                                        let row_ref = element_ref();
+                                        let curr_path = Some(play_path.clone());
+                                        let try_reveal = move || {
+                                            if open.get_untracked()
+                                                && untracked(|| {
+                                                    last_revealed.with(|prev| *prev != curr_path)
+                                                })
+                                            {
+                                                last_revealed.replace(curr_path.clone());
+                                                row_ref.reveal(
+                                                    RevealOptions::default()
+                                                        .vertical(ScrollAlignment::Center)
+                                                        .animated(!reduce_motion()),
+                                                );
+                                            }
+                                        };
+                                        let was_open = stored(untracked(|| open.get()));
+                                        let retry_reveal = try_reveal.clone();
+                                        effect(move || {
+                                            let is_open = open.get();
+                                            if was_open.replace(is_open) != is_open && is_open {
+                                                retry_reveal();
+                                            }
+                                        });
+                                        row = row.element_ref(&row_ref).on_layout(
+                                            move |_: &Bounds<Points>| {
+                                                try_reveal();
+                                            },
+                                        );
+                                    }
+
+                                    Some(
+                                        row.child(
+                                            view()
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(tokens::SPACE_2))
+                                                .px(px(tokens::SPACE_2))
+                                                .py(px(6.0))
+                                                .rounded(px(ui::RADIUS_MD))
+                                                .bg(move || {
+                                                    if is_curr {
+                                                        tokens::selected_fill()
+                                                    } else {
+                                                        transparent_black().into()
+                                                    }
+                                                })
+                                                .transition_colors()
+                                                .duration(tokens::DURATION_FAST)
+                                                .hover(|s| s.bg(tokens::hover_fill))
+                                                .accessible(true)
+                                                .role(AccessibilityRole::Button)
+                                                .label(format!("播放队列项 {title}"))
+                                                .on_press(move |_: &PressEvent| {
+                                                    c_play.play(&play_path)
+                                                })
+                                                .child(
+                                                    text(format!("{:02}", idx + 1))
+                                                        .text_size(px(tokens::TEXT_XS))
+                                                        .font_family(tokens::font_mono)
+                                                        .text_color(tokens::secondary),
+                                                )
+                                                .child(
+                                                    text(title)
+                                                        .flex_1()
+                                                        .truncate()
+                                                        .text_size(px(tokens::TEXT_MD))
+                                                        .text_color(move || {
+                                                            if is_curr {
+                                                                tokens::accent()
+                                                            } else {
+                                                                tokens::foreground()
+                                                            }
+                                                        }),
+                                                ),
+                                        )
+                                        .child(
+                                            om::icon_button(
+                                                IconName::X,
+                                                format!("移出队列 {}", idx + 1),
+                                            )
+                                            .small()
+                                            .rounded(px(ui::RADIUS_SM))
+                                            .self_center()
+                                            .disabled(is_curr)
+                                            .on_press(move || c_rm.remove_from_queue(&rm_path)),
+                                        ),
+                                    )
+                                }))
+                        })),
+                ),
+        )
+        .child(
+            view()
+                .p(px(tokens::SPACE_3))
+                .border_t(px(tokens::BORDER))
+                .border_color(ui::glass_hairline())
+                .bind_motion(&m_footer)
+                .child(
+                    om::button("浏览媒体库")
+                        .w_full()
+                        .rounded(px(ui::RADIUS_FULL))
+                        .on_press(move || c_lib.navigate("视频库")),
+                ),
+        )
+}
+
+fn build_tracks_bar(ctrl: GoBoxController) -> impl IntoElement {
+    let c_vis = ctrl.clone();
+    let c_audio = ctrl.clone();
+    let c_audio_set = ctrl.clone();
+    let c_sub = ctrl.clone();
+    let c_sub_set = ctrl.clone();
+    let c_add_sub = ctrl.clone();
+    let c_close = ctrl;
+
+    let m_audio = motion();
+    let m_sub = motion();
+    let m_add = motion();
+    let m_close = motion();
+    ui::bind_stagger_reveal(
+        move || c_vis.tracks_visible.get(),
+        [m_audio, m_sub, m_add, m_close],
+    );
+
+    let build_items = |tracks: &[mpv::Track], kind: &str| -> (Vec<SelectItem>, SharedString) {
+        let mut items = vec![SelectItem::new("no", "关闭")];
+        let mut selected = SharedString::from("no");
+        for tr in tracks.iter().filter(|t| t.kind == kind) {
+            let mut parts = vec![tr.id.to_string()];
+            if !tr.language.is_empty() {
+                parts.push(tr.language.clone());
+            }
+            if !tr.title.is_empty() {
+                parts.push(tr.title.clone());
+            }
+            let val = tr.id.to_string();
+            items.push(SelectItem::new(val.clone(), parts.join(" · ")));
+            if tr.selected {
+                selected = val.into();
+            }
+        }
+        (items, selected)
+    };
+
+    view()
+        .flex_row()
+        .items_center()
+        .px(px(tokens::SPACE_6))
+        .py(px(tokens::SPACE_2))
+        .gap(px(tokens::SPACE_3))
+        .bg(rgba(0x0a11_20d4))
+        .border_t(px(tokens::BORDER))
+        .border_color(ui::glass_hairline())
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(tokens::SPACE_3))
+                .bind_motion(&m_audio)
+                .child(om::caption("音轨"))
+                .child(
+                    view().w(px(190.0)).child(ui::select(
+                        move || build_items(&c_audio.player_state.get().tracks, "audio").0,
+                        {
+                            let c = c_audio.clone();
+                            move || Some(build_items(&c.player_state.get().tracks, "audio").1)
+                        },
+                        "关闭",
+                        "音轨",
+                        move |val: &SharedString| {
+                            c_audio_set.set_track("aid", val.as_ref());
+                        },
+                    )),
+                ),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(tokens::SPACE_3))
+                .bind_motion(&m_sub)
+                .child(om::caption("字幕"))
+                .child(
+                    view().w(px(190.0)).child(ui::select(
+                        move || build_items(&c_sub.player_state.get().tracks, "sub").0,
+                        {
+                            let c = c_sub.clone();
+                            move || Some(build_items(&c.player_state.get().tracks, "sub").1)
+                        },
+                        "关闭",
+                        "字幕",
+                        move |val: &SharedString| {
+                            c_sub_set.set_track("sid", val.as_ref());
+                        },
+                    )),
+                ),
+        )
+        .child(view().flex_1())
+        .child(
+            view()
+                .self_center()
+                .bind_motion(&m_add)
+                .child(
+                    nsh_base::button()
+                        .group()
+                        .flex_row()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .h(px(tokens::CONTROL_SM + 2.0))
+                        .px(px(tokens::SPACE_3 - 2.0))
+                        .gap(px(tokens::SPACE_1))
+                        .rounded(px(ui::RADIUS_FULL))
+                        .border(px(tokens::BORDER))
+                        .border_color(ui::glass_border())
+                        .bg(rgba(0xffff_ff0e))
+                        .text_color(tokens::foreground)
+                        .text_size(px(tokens::TEXT_SM))
+                        .cursor_pointer()
+                        .accessibility_label("添加外挂字幕")
+                        .transition()
+                        .style_with(move |s| ui::apply_spring_ease(s, ui::spring_snappy()))
+                        .hover(|s| {
+                            s.bg(tokens::hover_fill)
+                                .border_color(tokens::focus_border)
+                                .scale(1.04)
+                        })
+                        .focus_visible(|s| {
+                            s.bg(tokens::hover_fill)
+                                .border_color(tokens::focus_border)
+                        })
+                        .active(|s| s.bg(tokens::pressed_fill).scale(0.94))
+                        .on_press(move || c_add_sub.pick_subtitle())
+                        .child(
+                            om::icon(IconName::Plus)
+                                .size(14.0)
+                                .transition_transform()
+                                .style_with(move |s| ui::apply_spring_ease(s, ui::spring_bouncy()))
+                                .group_hover(|s| s.rotate(deg(90.0))),
+                        )
+                        .child(text("添加外挂字幕")),
+                ),
+        )
+        .child(
+            view()
+                .self_center()
+                .bind_motion(&m_close)
+                .child(
+                    nsh_base::button()
+                        .group()
+                        .flex_row()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .size(px(tokens::CONTROL_SM + 2.0))
+                        .rounded(px(ui::RADIUS_FULL))
+                        .border(px(tokens::BORDER))
+                        .border_color(AdaptiveColor::TRANSPARENT)
+                        .bg(AdaptiveColor::TRANSPARENT)
+                        .text_color(tokens::foreground)
+                        .cursor_pointer()
+                        .accessibility_label("关闭音轨面板")
+                        .transition()
+                        .style_with(move |s| ui::apply_spring_ease(s, ui::spring_snappy()))
+                        .hover(|s| s.bg(tokens::hover_fill).scale(1.08))
+                        .focus_visible(|s| {
+                            s.bg(tokens::hover_fill)
+                                .border_color(tokens::focus_border)
+                        })
+                        .active(|s| s.bg(tokens::pressed_fill).scale(0.90))
+                        .on_press(move || c_close.tracks_visible.set(false))
+                        .child(
+                            om::icon(IconName::X)
+                                .size(14.0)
+                                .transition_transform()
+                                .style_with(move |s| ui::apply_spring_ease(s, ui::spring_bouncy()))
+                                .group_hover(|s| s.rotate(deg(90.0))),
+                        ),
+                ),
+        )
+}
+
+fn build_transport_bar(ctrl: GoBoxController) -> impl IntoElement {
+    let c_pos_txt = ctrl.clone();
+    let c_dur_txt = ctrl.clone();
+    let c_seek_val = ctrl.clone();
+    let c_seek_max = ctrl.clone();
+    let c_seek_dis = ctrl.clone();
+    let c_seek_chg = ctrl.clone();
+    let c_layout = ctrl.clone();
+    let c_hover = ctrl.clone();
+    let c_leave = ctrl.clone();
+
+    let c_prev = ctrl.clone();
+    let c_rew = ctrl.clone();
+    let c_play_icon = ctrl.clone();
+    let c_play_lbl = ctrl.clone();
+    let c_play_dis = ctrl.clone();
+    let c_play_act = ctrl.clone();
+    let c_fwd = ctrl.clone();
+    let c_next = ctrl.clone();
+
+    let c_mute_icon = ctrl.clone();
+    let c_mute_act = ctrl.clone();
+    let c_vol_val = ctrl.clone();
+    let c_vol_chg = ctrl.clone();
+    let c_vol_txt = ctrl.clone();
+
+    let c_spd_val = ctrl.clone();
+    let c_spd_chg = ctrl.clone();
+    let tracks_visible = ctrl.tracks_visible;
+    let c_shot_dis = ctrl.clone();
+    let c_shot = ctrl.clone();
+    let c_rep_on = ctrl.clone();
+    let c_rep = ctrl.clone();
+    let c_fs_icon = ctrl.clone();
+    let c_fs = ctrl;
+
+    let speed_items = vec![
+        SelectItem::new("0.5", "0.5×"),
+        SelectItem::new("0.75", "0.75×"),
+        SelectItem::new("1", "1×"),
+        SelectItem::new("1.25", "1.25×"),
+        SelectItem::new("1.5", "1.5×"),
+        SelectItem::new("1.75", "1.75×"),
+        SelectItem::new("2", "2×"),
+    ];
+
+    view()
+        .px(px(tokens::SPACE_6))
+        .py(px(tokens::SPACE_3))
+        .gap(px(tokens::SPACE_2))
+        .bg(ui::glass_dock_bg())
+        .bg_linear(deg(180.0))
+        .gradient_from(rgba(0xffff_ff10))
+        .gradient_to(rgba(0xffff_ff00))
+        .border_t(px(tokens::BORDER))
+        .border_color(ui::glass_border())
+        .shadow(ui::glass_dock_shadow())
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(tokens::SPACE_3))
+                .child(
+                    text(move || clock(c_pos_txt.player_state.get().position))
+                        .w(px(52.0))
+                        .text_size(px(tokens::TEXT_SM))
+                        .font_family(tokens::font_mono)
+                        .text_color(tokens::accent),
+                )
+                .child(
+                    view()
+                        .test_id("seek-bar")
+                        .flex_1()
+                        .py(px(4.0))
+                        .on_layout(move |bounds: &Bounds<Points>| {
+                            c_layout.seek_bounds.set(*bounds);
+                        })
+                        .on_mouse_move(move |ev: &MouseEvent| {
+                            let win_w = window().width.0;
+                            c_hover.update_seek_hover(ev.position.x.0, ev.page_position, win_w);
+                        })
+                        .on_mouse_leave(move |_: &MouseEvent| {
+                            c_leave.hide_seek_preview();
+                        })
+                        .child(
+                            ui::slider()
+                                .accessibility_label("播放进度")
+                                .min(0.0)
+                                .max(move || c_seek_max.player_state.get().duration.max(1.0))
+                                .step(0.25)
+                                .disabled(move || !c_seek_dis.player_state.get().loaded)
+                                .value(move || {
+                                    SliderValue::Single(c_seek_val.player_state.get().position)
+                                })
+                                .on_change(move |val: &SliderValue| {
+                                    if let SliderValue::Single(target) = *val {
+                                        c_seek_chg.seek_to(target);
+                                    }
+                                }),
+                        ),
+                )
+                .child(
+                    text(move || clock(c_dur_txt.player_state.get().duration))
+                        .w(px(52.0))
+                        .text_right()
+                        .text_size(px(tokens::TEXT_SM))
+                        .font_family(tokens::font_mono)
+                        .text_color(tokens::secondary),
+                ),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(tokens::SPACE_2))
+                .child(glyph_button(
+                    || MediaGlyph::SkipBack,
+                    "上一视频",
+                    || false,
+                    || false,
+                    move || c_prev.next(-1),
+                ))
+                .child(glyph_button(
+                    || MediaGlyph::Rewind10,
+                    "后退 10 秒",
+                    || false,
+                    || false,
+                    move || c_rew.seek_by(-10.0),
+                ))
+                .child(primary_glyph_button(
+                    move || {
+                        let s = c_play_icon.player_state.get();
+                        if s.paused || s.ended || !s.loaded {
+                            MediaGlyph::Play
+                        } else {
+                            MediaGlyph::Pause
+                        }
+                    },
+                    move || {
+                        let s = c_play_lbl.player_state.get();
+                        if s.paused || s.ended {
+                            "播放".into()
+                        } else {
+                            "暂停".into()
+                        }
+                    },
+                    move || c_play_dis.current.get().is_none(),
+                    move || c_play_act.toggle_play(),
+                ))
+                .child(glyph_button(
+                    || MediaGlyph::Forward10,
+                    "前进 10 秒",
+                    || false,
+                    || false,
+                    move || c_fwd.seek_by(10.0),
+                ))
+                .child(glyph_button(
+                    || MediaGlyph::SkipForward,
+                    "下一视频",
+                    || false,
+                    || false,
+                    move || c_next.next(1),
+                ))
+                .child(view().flex_1())
+                .child(glyph_button(
+                    move || {
+                        if c_mute_icon.player_state.get().muted {
+                            MediaGlyph::Mute
+                        } else {
+                            MediaGlyph::Volume
+                        }
+                    },
+                    "静音切换",
+                    move || c_mute_act.player_state.get().muted,
+                    || false,
+                    {
+                        let c = ctrl_clone_for(&c_vol_val);
+                        move || c.cycle_mute()
+                    },
+                ))
+                .child(
+                    view().w(px(88.0)).child(
+                        ui::slider()
+                            .accessibility_label("音量")
+                            .min(0.0)
+                            .max(100.0)
+                            .step(1.0)
+                            .value(move || {
+                                SliderValue::Single(c_vol_val.player_state.get().volume)
+                            })
+                            .on_change(move |val: &SliderValue| {
+                                if let SliderValue::Single(v) = *val {
+                                    c_vol_chg.set_volume(v);
+                                }
+                            }),
+                    ),
+                )
+                .child(
+                    text(move || format!("{:.0}%", c_vol_txt.player_state.get().volume))
+                        .w(px(36.0))
+                        .text_size(px(tokens::TEXT_XS))
+                        .font_family(tokens::font_mono)
+                        .text_color(tokens::secondary),
+                )
+                .child(
+                    view().w(px(82.0)).child(ui::select(
+                        speed_items,
+                        move || Some(format_speed_key(c_spd_val.player_state.get().speed)),
+                        "1×",
+                        "播放速度",
+                        move |val: &SharedString| {
+                            if let Ok(spd) = val.as_ref().parse::<f64>() {
+                                c_spd_chg.set_speed(spd);
+                            }
+                        },
+                    )),
+                )
+                .child(panel_toggle_button(
+                    MediaGlyph::Subtitles,
+                    "字幕与音轨",
+                    tracks_visible,
+                ))
+                .child(glyph_button(
+                    || MediaGlyph::Camera,
+                    "视频截图",
+                    || false,
+                    move || !c_shot_dis.player_state.get().loaded,
+                    move || c_shot.take_screenshot(),
+                ))
+                .child(glyph_button(
+                    || MediaGlyph::Repeat,
+                    "循环队列",
+                    move || c_rep_on.repeat.get(),
+                    || false,
+                    move || c_rep.repeat.update(|v| *v = !*v),
+                ))
+                .child(glyph_button(
+                    move || {
+                        if c_fs_icon.fullscreen.get() {
+                            MediaGlyph::Minimize
+                        } else {
+                            MediaGlyph::Maximize
+                        }
+                    },
+                    "全屏",
+                    || false,
+                    || false,
+                    move || c_fs.toggle_fullscreen(),
+                )),
+        )
+}
+
+fn panel_toggle_button(
+    glyph: MediaGlyph,
+    label: &'static str,
+    visible: Signal<bool>,
+) -> impl IntoElement {
+    let toggle_motion = motion();
+    let was_open = stored(visible.get_untracked());
+
+    effect(move || {
+        let open = visible.get();
+        untracked(|| {
+            if was_open.replace(open) != open {
+                let _ = toggle_motion.play(ui::toggle_bounce_spec());
+            }
+        });
+    });
+
+    view().bind_motion(&toggle_motion).child(
+        view()
+            .size(px(tokens::CONTROL_MD))
+            .items_center()
+            .justify_center()
+            .rounded(px(ui::RADIUS_FULL))
+            .border(px(tokens::BORDER))
+            .border_color(move || {
+                if visible.get() {
+                    AdaptiveColor::from(rgba(0x7dd3_fc80))
+                } else {
+                    AdaptiveColor::TRANSPARENT
+                }
+            })
+            .bg(move || {
+                if visible.get() {
+                    AdaptiveColor::from(rgba(0x0a84_ff33))
+                } else {
+                    AdaptiveColor::TRANSPARENT
+                }
+            })
+            .cursor_pointer()
+            .transition()
+            .style_with(move |s| ui::apply_spring_ease(s, ui::spring_snappy()))
+            .focus_visible(|s| s.border_color(ui::glass_accent_bright()))
+            .hover(|s| s.bg(rgba(0xffff_ff1a)).scale(1.08))
+            .active(|s| s.bg(rgba(0xffff_ff29)).scale(0.90))
+            .accessible(true)
+            .role(AccessibilityRole::Button)
+            .label(label)
+            .on_press(move |_: &PressEvent| visible.update(|v| *v = !*v))
+            .child(
+                view()
+                    .text_color(move || {
+                        if visible.get() {
+                            ui::glass_accent_bright()
+                        } else {
+                            tokens::foreground()
+                        }
+                    })
+                    .transition_colors()
+                    .duration(move || ui::motion_duration(180.0))
+                    .child(media_svg(glyph, 15.0)),
+            ),
+    )
+}
+
+fn ctrl_clone_for(c: &GoBoxController) -> GoBoxController {
+    c.clone()
+}
+
+fn format_speed_key(speed: f64) -> SharedString {
+    for candidate in [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0] {
+        if (speed - candidate).abs() < 0.03 {
+            return if (candidate.fract()).abs() < 0.001 {
+                format!("{}", candidate as i32).into()
+            } else {
+                format!("{candidate}").into()
+            };
+        }
+    }
+    "1".into()
+}
+
+fn build_seek_preview_overlay(ctrl: GoBoxController) -> impl IntoElement {
+    let c_pos = ctrl.clone();
+    let c_lbl = ctrl;
+
+    overlay().child(
+        view()
+            .absolute()
+            .left(move || px(c_pos.preview_x.get()))
+            .top(move || px(c_pos.preview_y.get()))
+            .w(px(224.0))
+            .p(px(tokens::SPACE_2))
+            .gap(px(tokens::SPACE_1))
+            .rounded(px(ui::RADIUS_XL))
+            .bg(ui::glass_popover_bg())
+            .bg_linear(deg(155.0))
+            .gradient_from(rgba(0xffff_ff18))
+            .gradient_to(rgba(0x0a84_ff0c))
+            .border(px(tokens::BORDER))
+            .border_color(ui::glass_border_strong())
+            .shadow(ui::popover_shadow())
+            .pointer_events(PointerEvents::None)
+            .child(
+                view()
+                    .w(px(206.0))
+                    .h(px(116.0))
+                    .rounded(px(ui::RADIUS_MD))
+                    .bg(tokens::background)
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .accessible(true)
+                    .label("进度预览画面")
+                    .child(nsh_core::prelude::native("gobox.preview").w(px(206.0)).h(px(116.0))),
+            )
+            .child(
+                view().items_center().child(
+                    text(move || c_lbl.preview_time_label())
+                        .text_size(px(tokens::TEXT_SM))
+                        .font_family(tokens::font_mono)
+                        .text_color(tokens::accent),
+                ),
+            ),
+    )
+}
+
+// ---- Mini Player & Settings View ------------------------------------------
+
+fn build_mini_player(ctrl: GoBoxController) -> impl IntoElement {
+    let c_icon = ctrl.clone();
+    let c_toggle = ctrl.clone();
+    let c_title = ctrl.clone();
+    let c_time = ctrl.clone();
+    let c_back = ctrl;
+
+    view()
+        .px(px(tokens::SPACE_6))
+        .pb(px(tokens::SPACE_4))
+        .pt(px(tokens::SPACE_2))
+        .child(
+            view()
+                .h(px(68.0))
+                .px(px(tokens::SPACE_4))
+                .flex_row()
+                .items_center()
+                .gap(px(tokens::SPACE_3))
+                .rounded(px(ui::RADIUS_GLASS))
+                .bg(ui::glass_island_bg())
+                .bg_linear(deg(155.0))
+                .gradient_from(rgba(0xffff_ff1a))
+                .gradient_via(rgba(0xffff_ff06))
+                .gradient_to(rgba(0x0a84_ff10))
+                .border(px(tokens::BORDER))
+                .border_color(ui::glass_border_strong())
+                .shadow(ui::glass_island_shadow())
+                .child(primary_glyph_button(
+                    move || {
+                        let s = c_icon.player_state.get();
+                        if s.paused || s.ended {
+                            MediaGlyph::Play
+                        } else {
+                            MediaGlyph::Pause
+                        }
+                    },
+                    || "迷你播放器播放暂停".into(),
+                    || false,
+                    move || c_toggle.toggle_play(),
+                ))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .gap(px(2.0))
+                        .child(
+                            text(move || {
+                                if let Some(curr) = c_title.current.get()
+                                    && let Some(item) =
+                                        c_title.items.get().into_iter().find(|m| m.path == curr)
+                                {
+                                    return SharedString::from(item.title);
+                                }
+                                SharedString::from("正在播放")
+                            })
+                            .text_size(px(tokens::TEXT_MD))
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate()
+                            .text_color(tokens::bright),
+                        )
+                        .child(
+                            text(move || {
+                                let s = c_time.player_state.get();
+                                format!("{} / {}", clock(s.position), clock(s.duration))
+                            })
+                            .text_size(px(tokens::TEXT_XS))
+                            .font_family(tokens::font_mono)
+                            .text_color(tokens::secondary),
+                        ),
+                )
+                .child(ui::action_button(
+                    "返回播放",
+                    None,
+                    ui::ActionButtonVariant::Secondary,
+                    ui::ActionIconHover::Lift,
+                    om::icon(IconName::ArrowRight).size(14.0),
+                    || false,
+                    move || c_back.navigate("正在播放"),
+                )),
+        )
+}
+
+fn build_settings_view(ctrl: GoBoxController) -> impl IntoElement {
+    let data_dir_display = ctrl.data_dir.display().to_string();
+
+    let shortcuts: &[(&str, &str)] = &[
+        ("打开视频", "mod-o"),
+        ("添加文件夹", "mod-shift-o"),
+        ("播放 / 暂停", "space"),
+        ("播放 / 暂停（备用）", "k"),
+        ("后退 / 前进 5 秒", "left"),
+        ("调节音量", "up"),
+        ("静音切换", "m"),
+        ("全屏切换", "f"),
+        ("退出全屏 / 返回首页", "esc"),
+    ];
+
+    let scroll_ref = element_ref();
+    ui::bind_scroll_to_top(scroll_ref, ctrl.scroll_top_tick);
+
+    ui::smooth_scroll_with_back_to_top(
+        scroll_ref,
+        Some("settings-scroll"),
+        view()
+            .p(px(tokens::SPACE_6))
+            .gap(px(tokens::SPACE_4))
+            .max_w(px(760.0))
+            .child(
+                view()
+                    .gap(px(tokens::SPACE_1))
+                    .child(om::heading("设置与快捷键"))
+                    .child(om::caption("少一点操作，多一点沉浸。")),
+            )
+            .child(ui::glass_panel("键盘快捷键").children(shortcuts.iter().map(
+                |&(label, chord)| {
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .py(px(tokens::SPACE_1))
+                        .child(om::body(label))
+                        .child(ui::shortcut(chord))
+                },
+            )))
+            .child(
+                ui::glass_panel("播放与隐私")
+                    .child(om::body(
+                        "播放进度每 5 秒及退出时原子保存；下次打开自动续播。视频文件始终保留在原位置。",
+                    ))
+                    .child(om::caption(
+                        "纯 Rust NSH 液态玻璃界面 · libmpv 双实例（主播放 + 独立抢占式取帧）",
+                    ))
+                    .child(
+                        om::code(format!("状态目录：{data_dir_display}"))
+                            .rounded(px(ui::RADIUS_MD))
+                            .px(px(tokens::SPACE_2))
+                            .py(px(2.0)),
+                    ),
+            )
+            .child(om::caption("GoBox 0.2.0 · 把时间留给好故事。")),
+    )
+}
