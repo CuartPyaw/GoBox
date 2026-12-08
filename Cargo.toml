@@ -37,3 +37,8 @@ nsh-platform-linux = { version = "0.8.1", default-features = false, features = [
 nsh-engine = { version = "0.8.1", default-features = false }
 nsh-testing = { version = "0.8.1", default-features = false }
 tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GoBox — Omarchy Pacman Repository</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #070b14;
+      --panel: rgba(20, 28, 44, 0.72);
+      --border: rgba(148, 197, 255, 0.18);
+      --text: #edf4ff;
+      --muted: #9eb0c9;
+      --accent: #6ec1ff;
+      --code-bg: rgba(9, 14, 24, 0.85);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+      color: var(--text);
+      background:
+        radial-gradient(900px 500px at 15% 10%, rgba(76, 158, 255, 0.22), transparent 65%),
+        radial-gradient(700px 460px at 85% 90%, rgba(92, 118, 255, 0.18), transparent 65%),
+        var(--bg);
+      display: grid;
+      place-items: center;
+      padding: 32px 16px;
+    }
+    main {
+      width: min(760px, 100%);
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 32px;
+      backdrop-filter: blur(20px);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    }
+    h1 { margin: 0 0 8px; font-size: 1.75rem; letter-spacing: -0.02em; }
+    p.sub { margin: 0 0 24px; color: var(--muted); line-height: 1.6; }
+    .meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 24px;
+      font-size: 0.9rem;
+    }
+    .pill {
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(110, 193, 255, 0.12);
+      border: 1px solid rgba(110, 193, 255, 0.28);
+      color: var(--text);
+    }
+    h2 { font-size: 1.05rem; margin: 24px 0 10px; color: var(--accent); }
+    pre {
+      margin: 0;
+      padding: 14px 16px;
+      border-radius: 12px;
+      background: var(--code-bg);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      overflow-x: auto;
+      font-size: 0.88rem;
+      line-height: 1.55;
+      color: #dbeafe;
+    }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .sha { font-size: 0.82rem; color: var(--muted); word-break: break-all; margin-top: 8px; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    footer { margin-top: 24px; font-size: 0.85rem; color: var(--muted); display: flex; gap: 16px; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>GoBox for Omarchy</h1>
+    <p class="sub">基于纯 Rust + GTK 4 + libmpv 的本地视频播放器官方 Omarchy / Arch Linux (<code>x86_64</code>) pacman 软件源。</p>
+
+    <div class="meta">
+      <span class="pill">最新版本：<strong>{{VERSION}}</strong></span>
+      <span class="pill">架构：<code>x86_64</code></span>
+      <span class="pill">更新于：{{PUBLISHED_AT}}</span>
+    </div>
+
+    <h2>方式一：添加 pacman 软件源（推荐，可随系统更新）</h2>
+    <pre><code>sudo tee -a /etc/pacman.conf &gt;/dev/null &lt;&lt;'EOF'
+
+[gobox]
+SigLevel = Optional TrustAll
+Server = {{REPO_URL}}/$arch
+EOF
+
+sudo pacman -Sy gobox</code></pre>
+
+    <h2>方式二：直接安装最新软件包</h2>
+    <pre><code>sudo pacman -U {{REPO_URL}}/x86_64/{{PACKAGE_FILE}}</code></pre>
+    <p class="sha">SHA256: <code>{{PACKAGE_SHA256}}</code></p>
+
+    <footer>
+      <a href="{{RELEASE_URL}}">查看 GitHub Release</a>
+      <a href="{{REPO_URL}}/x86_64/{{PACKAGE_FILE}}">下载 {{PACKAGE_FILE}}</a>
+      <a href="{{REPO_URL}}/x86_64/SHA256SUMS">SHA256SUMS</a>
+    </footer>
+  </main>
+</body>
+</html>

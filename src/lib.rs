@@ -45,6 +45,81 @@ pub fn App() -> impl IntoElement {
         .content(move || build_window_content(cfg.clone()))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MainDomain {
+    Library,
+    Player,
+    Settings,
+}
+
+impl MainDomain {
+    fn from_page(page: &str) -> Self {
+        match page {
+            "正在播放" => Self::Player,
+            "设置" => Self::Settings,
+            _ => Self::Library,
+        }
+    }
+
+    fn order(self) -> usize {
+        match self {
+            Self::Library => 0,
+            Self::Player => 1,
+            Self::Settings => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LibraryTab {
+    All,
+    Recent,
+    Favorites,
+}
+
+impl LibraryTab {
+    fn from_page(page: &str) -> Option<Self> {
+        match page {
+            "视频库" => Some(Self::All),
+            "最近播放" => Some(Self::Recent),
+            "收藏" => Some(Self::Favorites),
+            _ => None,
+        }
+    }
+
+    fn page_name(self) -> &'static str {
+        match self {
+            Self::All => "视频库",
+            Self::Recent => "最近播放",
+            Self::Favorites => "收藏",
+        }
+    }
+
+    fn subtitle(self) -> &'static str {
+        match self {
+            Self::All => "你的所有视频，井井有条。",
+            Self::Recent => "从上次停下的地方，继续。",
+            Self::Favorites => "值得再看一次的精彩。",
+        }
+    }
+
+    fn section_title(self) -> &'static str {
+        match self {
+            Self::All => "全部视频",
+            Self::Recent => "观看记录",
+            Self::Favorites => "我的收藏",
+        }
+    }
+
+    fn order(self) -> usize {
+        match self {
+            Self::All => 0,
+            Self::Recent => 1,
+            Self::Favorites => 2,
+        }
+    }
+}
+
 fn build_window_content(cfg: state::LaunchConfig) -> impl IntoElement {
     // Lock GoBox permanently to the fixed Apple Dark Liquid Glass palette.
     ui::init_liquid_glass_theme();
@@ -74,33 +149,17 @@ fn build_window_content(cfg: state::LaunchConfig) -> impl IntoElement {
     let ctrl_backdrop = ctrl.clone();
     let ctrl_title = ctrl.clone();
     let ctrl_side = ctrl.clone();
+    let ctrl_domain_key = ctrl.clone();
     let ctrl_main = ctrl.clone();
-    let ctrl_page_anim = ctrl.clone();
+    let ctrl_mini_open = ctrl.clone();
     let ctrl_mini = ctrl.clone();
     let ctrl_preview = ctrl.clone();
 
-    let page_motion = motion();
-    let prev_page = stored(ctrl_page_anim.page.get_untracked());
-    effect(move || {
-        let next = ctrl_page_anim.page.get();
-        untracked(|| {
-            if prev_page.replace(next.clone()) == next {
-                return;
-            }
-            page_motion.stop();
-            if next.as_ref() == "正在播放" || reduce_motion() {
-                page_motion.value(MotionChannel::Opacity).set(1.0);
-                page_motion.value(MotionChannel::TranslateY).set(0.0);
-            } else {
-                page_motion.value(MotionChannel::Opacity).set(0.0);
-                page_motion.value(MotionChannel::TranslateY).set(8.0);
-                let _ = page_motion.play(ui::page_enter_spec());
-            }
-        });
+    let mini_open = computed(move || {
+        ctrl_mini_open.current.get().is_some()
+            && ctrl_mini_open.page.get().as_ref() != "正在播放"
     });
-    cleanup(move || {
-        page_motion.stop();
-    });
+    let domain_enter_dir = stored(None::<ui::DepthDirection>);
 
     view()
         .relative()
@@ -132,31 +191,33 @@ fn build_window_content(cfg: state::LaunchConfig) -> impl IntoElement {
                         .flex_1()
                         .min_w(px(0.0))
                         .min_h(px(0.0))
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_h(px(0.0))
-                                .bind_motion(&page_motion)
-                                .child(dynamic(move || {
-                                    let page = ctrl_main.page.get();
-                                    match page.as_ref() {
-                                        "正在播放" => {
-                                            build_player_view(ctrl_main.clone()).into_element()
-                                        }
-                                        "设置" => {
-                                            build_settings_view(ctrl_main.clone()).into_element()
-                                        }
-                                        _ => build_library_view(ctrl_main.clone()).into_element(),
-                                    }
-                                })),
-                        )
-                        .child(when(
-                            move || {
-                                ctrl_mini.current.get().is_some()
-                                    && ctrl_mini.page.get().as_ref() != "正在播放"
+                        .child(ui::depth_page_stage(
+                            move || MainDomain::from_page(ctrl_domain_key.page.get().as_ref()),
+                            move |prev, next| {
+                                let dir = if next.order() >= prev.order() {
+                                    ui::DepthDirection::Forward
+                                } else {
+                                    ui::DepthDirection::Backward
+                                };
+                                domain_enter_dir.replace(Some(dir));
+                                dir
                             },
-                            move || build_mini_player(ctrl_mini.clone()),
-                        )),
+                            move |domain| match domain {
+                                MainDomain::Player => {
+                                    build_player_view(ctrl_main.clone()).into_element()
+                                }
+                                MainDomain::Settings => {
+                                    build_settings_view(ctrl_main.clone()).into_element()
+                                }
+                                MainDomain::Library => {
+                                    let enter_dir = domain_enter_dir.replace(None);
+                                    build_library_view(ctrl_main.clone(), enter_dir).into_element()
+                                }
+                            },
+                        ))
+                        .child(ui::vertical_reveal_slide(mini_open, move || {
+                            build_mini_player(ctrl_mini.clone())
+                        })),
                 ),
         )
         .child(when(
@@ -212,8 +273,8 @@ fn bind_shortcuts(ctrl: &GoBoxController) {
     on_key("escape", move |_| {
         if c.fullscreen.get_untracked() {
             c.toggle_fullscreen();
-        } else if c.page.get_untracked().as_ref() != "首页" {
-            c.navigate("首页");
+        } else if c.page.get_untracked().as_ref() != "视频库" {
+            c.navigate("视频库");
         }
     });
 }
@@ -344,7 +405,6 @@ fn build_sidebar(ctrl: GoBoxController) -> impl IntoElement {
                 "媒体库",
                 true,
                 [
-                    nav_item("首页", "首页", IconName::Home, false),
                     nav_item("视频库", "视频库", IconName::Folder, false),
                     nav_item("最近播放", "最近播放", IconName::Calendar, false),
                     nav_item("收藏", "收藏", IconName::Heart, false),
@@ -364,31 +424,88 @@ fn build_sidebar(ctrl: GoBoxController) -> impl IntoElement {
     )
 }
 
-// ---- Library / Home / Recent / Favorites View -----------------------------
+// ---- Library / Recent / Favorites View ------------------------------------
 
-fn build_library_view(ctrl: GoBoxController) -> impl IntoElement {
+type LibraryGridStageKey = (u64, LibraryTab, Option<ui::DepthDirection>);
+
+#[derive(Clone, Copy)]
+struct CardMotionCtx {
+    epoch: u64,
+    grid_stage_key: Signal<LibraryGridStageKey>,
+    stagger_pulse: Signal<(u64, ui::DepthDirection)>,
+    mount_dir: Option<ui::DepthDirection>,
+    index: usize,
+    total: usize,
+}
+
+fn build_library_view(
+    ctrl: GoBoxController,
+    initial_enter_dir: Option<ui::DepthDirection>,
+) -> impl IntoElement {
     let query_sig = ctrl.query;
-    let ctrl_q_scroll = ctrl.clone();
+    let ctrl_tab = ctrl.clone();
     let ctrl_open = ctrl.clone();
     let ctrl_folder = ctrl.clone();
     let ctrl_busy = ctrl.clone();
-    let ctrl_grid = ctrl.clone();
-    let ctrl_page = ctrl.clone();
-    let ctrl_sub = ctrl.clone();
-    let ctrl_sec = ctrl.clone();
-    let ctrl_badge = ctrl.clone();
+    let ctrl_content = ctrl.clone();
 
-    let scroll_ref = element_ref();
-    let scrolled = signal(false);
+    let initial_tab =
+        LibraryTab::from_page(ctrl.page.get_untracked().as_ref()).unwrap_or(LibraryTab::All);
+    let active_tab = signal(initial_tab);
+    let grid_stage_key = signal((0u64, initial_tab, initial_enter_dir));
+    let card_stagger_pulse = signal((0u64, ui::DepthDirection::Forward));
+    let header_scrolled = signal(false);
     let busy_open = computed(move || ctrl_busy.busy.get());
-    ui::bind_scroll_to_top(scroll_ref, ctrl.scroll_top_tick);
 
-    let last_query = stored(untracked(|| ctrl_q_scroll.query.get()));
+    let initial_paths: Vec<String> = untracked(|| {
+        ctrl.filtered_items_for(initial_tab.page_name())
+            .into_iter()
+            .map(|m| m.path)
+            .collect()
+    });
+    let last_rendered_paths = stored(initial_paths);
+
+    let tab_direction = |prev: &LibraryTab, next: &LibraryTab| {
+        if next.order() >= prev.order() {
+            ui::DepthDirection::Forward
+        } else {
+            ui::DepthDirection::Backward
+        }
+    };
+
+    // Track library tab switches atomically alongside the rendered video list:
+    // - Leaving the Library domain for Player/Settings freezes this outgoing view on its last tab.
+    // - Switching between tabs with identical non-empty video lists keeps the card grid & covers
+    //   mounted in place (zero duplicate-cover jitter) and pulses a single-layer directional card
+    //   stagger so the cards still glide fluidly with the headings.
     effect(move || {
-        let next = ctrl_q_scroll.query.get();
-        if last_query.with(|prev| *prev != next) {
-            last_query.replace(next);
-            ui::scroll_to_top(scroll_ref);
+        let page = ctrl_tab.page.get();
+        let _query = ctrl_tab.query.get();
+        let _items = ctrl_tab.items.get();
+        if let Some(next_tab) = LibraryTab::from_page(page.as_ref()) {
+            let next_paths: Vec<String> = untracked(|| {
+                ctrl_tab
+                    .filtered_items_for(next_tab.page_name())
+                    .into_iter()
+                    .map(|m| m.path)
+                    .collect()
+            });
+            let prev_tab = active_tab.get_untracked();
+            if prev_tab != next_tab {
+                let dir = tab_direction(&prev_tab, &next_tab);
+                let same_nonempty_items = !next_paths.is_empty()
+                    && last_rendered_paths.with(|prev| *prev == next_paths);
+                if same_nonempty_items {
+                    let next_pulse = card_stagger_pulse.get_untracked().0.wrapping_add(1);
+                    card_stagger_pulse.set((next_pulse, dir));
+                } else {
+                    let next_epoch = grid_stage_key.get_untracked().0.wrapping_add(1);
+                    grid_stage_key.set((next_epoch, next_tab, Some(dir)));
+                    header_scrolled.set(false);
+                }
+                active_tab.set(next_tab);
+            }
+            last_rendered_paths.replace(next_paths);
         }
     });
 
@@ -406,7 +523,7 @@ fn build_library_view(ctrl: GoBoxController) -> impl IntoElement {
                 .pb(px(tokens::SPACE_4))
                 .border_b(px(tokens::BORDER))
                 .border_color(move || {
-                    if scrolled.get() {
+                    if header_scrolled.get() {
                         ui::glass_hairline()
                     } else {
                         AdaptiveColor::TRANSPARENT
@@ -418,16 +535,32 @@ fn build_library_view(ctrl: GoBoxController) -> impl IntoElement {
                     view()
                         .flex_1()
                         .min_w(px(0.0))
-                        .gap(px(tokens::SPACE_1))
-                        .child(om::heading(move || ctrl_page.page.get()))
-                        .child(om::caption(move || {
-                            SharedString::from(match ctrl_sub.page.get().as_ref() {
-                                "首页" => "关掉纷扰，打开一部好片。",
-                                "收藏" => "值得再看一次的精彩。",
-                                "最近播放" => "从上次停下的地方，继续。",
-                                _ => "你的所有视频，井井有条。",
-                            })
-                        })),
+                        .relative()
+                        .overflow_hidden()
+                        // Invisible sizer reserves exact native font-metric height for heading + caption.
+                        .child(
+                            view()
+                                .gap(px(tokens::SPACE_1))
+                                .invisible()
+                                .pointer_events(PointerEvents::None)
+                                .accessibility_elements_hidden(true)
+                                .child(om::heading(" "))
+                                .child(om::caption(" ")),
+                        )
+                        .child(
+                            view().absolute().inset_0().child(ui::depth_page_stage(
+                                move || active_tab.get(),
+                                tab_direction,
+                                |tab| {
+                                    view()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .gap(px(tokens::SPACE_1))
+                                        .child(om::heading(tab.page_name()))
+                                        .child(om::caption(tab.subtitle()))
+                                },
+                            )),
+                        ),
                 )
                 .child(ui::horizontal_reveal(busy_open, move || {
                     view().pr(px(tokens::SPACE_1)).self_center().child(
@@ -481,57 +614,20 @@ fn build_library_view(ctrl: GoBoxController) -> impl IntoElement {
                         )),
                 ),
         )
-        .child(ui::smooth_scroll_with_back_to_top_tracking(
-            scroll_ref,
-            Some("library-scroll"),
-            scrolled,
-            view()
-                .px(px(tokens::SPACE_6))
-                .pt(px(tokens::SPACE_3))
-                .pb(px(tokens::SPACE_4))
-                .gap(px(tokens::SPACE_4))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(tokens::SPACE_2))
-                        .child(om::title(move || {
-                            SharedString::from(match ctrl_sec.page.get().as_ref() {
-                                "首页" => "最近添加与播放",
-                                "收藏" => "我的收藏",
-                                "最近播放" => "观看记录",
-                                _ => "全部视频",
-                            })
-                        }))
-                        .child(
-                            om::badge(move || {
-                                SharedString::from(format!("{}", ctrl_badge.filtered_items().len()))
-                            })
-                            .outline(true)
-                            .rounded(px(ui::RADIUS_FULL))
-                            .px(px(tokens::SPACE_2))
-                            .self_center(),
-                        ),
+        .child(ui::crossfade_page_stage(
+            move || grid_stage_key.get(),
+            move |(epoch, initial_slot_tab, slot_enter_dir)| {
+                build_library_tab_content(
+                    ctrl_content.clone(),
+                    epoch,
+                    initial_slot_tab,
+                    slot_enter_dir,
+                    grid_stage_key,
+                    card_stagger_pulse,
+                    active_tab,
+                    header_scrolled,
                 )
-                .child(dynamic(move || {
-                    let items = ctrl_grid.filtered_items();
-                    if items.is_empty() {
-                        build_empty_library(ctrl_grid.clone()).into_element()
-                    } else {
-                        let c = ctrl_grid.clone();
-                        view()
-                            .flex_row()
-                            .flex_wrap()
-                            .gap(px(tokens::SPACE_4))
-                            .p(px(2.0))
-                            .children(
-                                items
-                                    .into_iter()
-                                    .map(move |item| build_media_card(c.clone(), item)),
-                            )
-                            .into_element()
-                    }
-                })),
+            },
         ))
         .child(
             view()
@@ -568,35 +664,193 @@ fn build_library_view(ctrl: GoBoxController) -> impl IntoElement {
         )
 }
 
-fn build_empty_library(ctrl: GoBoxController) -> impl IntoElement {
-    let page = ctrl.page.get();
+#[allow(clippy::too_many_arguments)]
+fn build_library_tab_content(
+    ctrl: GoBoxController,
+    epoch: u64,
+    initial_tab: LibraryTab,
+    initial_enter_dir: Option<ui::DepthDirection>,
+    grid_stage_key: Signal<LibraryGridStageKey>,
+    card_stagger_pulse: Signal<(u64, ui::DepthDirection)>,
+    active_tab: Signal<LibraryTab>,
+    header_scrolled: Signal<bool>,
+) -> impl IntoElement {
+    let ctrl_q_scroll = ctrl.clone();
+    let ctrl_items = ctrl.clone();
+    let ctrl_grid = ctrl.clone();
+
+    let slot_tab = signal(initial_tab);
+    let pending_mount_stagger = stored(initial_enter_dir);
+    effect(move || {
+        let next = active_tab.get();
+        // Follow tab switches that reuse this grid slot (identical video list),
+        // while staying frozen once a newer epoch takes over so this outgoing slot
+        // slides out with its original section heading and cards intact.
+        if grid_stage_key.get_untracked().0 == epoch && slot_tab.get_untracked() != next {
+            slot_tab.set(next);
+        }
+    });
+
+    // Deduplicate identical Media slices so switching between tabs with the same
+    // video list never tears down or remounts unchanged media cards and covers.
+    let visible_items = computed(move || {
+        let tab = slot_tab.get();
+        ctrl_items.filtered_items_for(tab.page_name())
+    });
+
+    let scroll_ref = element_ref();
+    let tab_scrolled = signal(false);
+    ui::bind_scroll_to_top(scroll_ref, ctrl.scroll_top_tick);
+
+    effect(move || {
+        let is_scrolled = tab_scrolled.get();
+        if grid_stage_key.get_untracked().0 == epoch
+            && header_scrolled.get_untracked() != is_scrolled
+        {
+            header_scrolled.set(is_scrolled);
+        }
+    });
+
+    let last_query = stored(untracked(|| ctrl_q_scroll.query.get()));
+    effect(move || {
+        let next = ctrl_q_scroll.query.get();
+        if last_query.with(|prev| *prev != next) {
+            last_query.replace(next);
+            if grid_stage_key.get_untracked().0 == epoch {
+                ui::scroll_to_top(scroll_ref);
+            }
+        }
+    });
+
+    let section_direction = |prev: &LibraryTab, next: &LibraryTab| {
+        if next.order() >= prev.order() {
+            ui::DepthDirection::Forward
+        } else {
+            ui::DepthDirection::Backward
+        }
+    };
+
+    ui::smooth_scroll_with_back_to_top_tracking(
+        scroll_ref,
+        Some("library-scroll"),
+        tab_scrolled,
+        view()
+            .px(px(tokens::SPACE_6))
+            .pt(px(tokens::SPACE_3))
+            .pb(px(tokens::SPACE_4))
+            .gap(px(tokens::SPACE_4))
+            .child(
+                view()
+                    .relative()
+                    .overflow_hidden()
+                    // Invisible sizer reserves exact native height of section title + count badge.
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(tokens::SPACE_2))
+                            .invisible()
+                            .pointer_events(PointerEvents::None)
+                            .accessibility_elements_hidden(true)
+                            .child(om::title(" "))
+                            .child(
+                                om::badge("0")
+                                    .outline(true)
+                                    .rounded(px(ui::RADIUS_FULL))
+                                    .px(px(tokens::SPACE_2))
+                                    .self_center(),
+                            ),
+                    )
+                    .child(
+                        view().absolute().inset_0().child(ui::depth_page_stage(
+                            move || slot_tab.get(),
+                            section_direction,
+                            move |tab| {
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(tokens::SPACE_2))
+                                    .child(om::title(tab.section_title()))
+                                    .child(
+                                        om::badge(move || {
+                                            SharedString::from(format!(
+                                                "{}",
+                                                visible_items.with(Vec::len)
+                                            ))
+                                        })
+                                        .outline(true)
+                                        .rounded(px(ui::RADIUS_FULL))
+                                        .px(px(tokens::SPACE_2))
+                                        .self_center(),
+                                    )
+                            },
+                        )),
+                    ),
+            )
+            .child(dynamic(move || {
+                let items = visible_items.get();
+                // Consume the one-shot navigation mount stagger so in-tab updates
+                // (search typing, favoriting, playback progress) never replay card entry.
+                let mount_dir = pending_mount_stagger.replace(None);
+                if items.is_empty() {
+                    let empty_tab = untracked(|| slot_tab.get());
+                    build_empty_library(ctrl_grid.clone(), empty_tab).into_element()
+                } else {
+                    let c = ctrl_grid.clone();
+                    let total = items.len();
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(tokens::SPACE_4))
+                        .p(px(2.0))
+                        .children(items.into_iter().enumerate().map(move |(index, item)| {
+                            build_media_card(
+                                c.clone(),
+                                item,
+                                CardMotionCtx {
+                                    epoch,
+                                    grid_stage_key,
+                                    stagger_pulse: card_stagger_pulse,
+                                    mount_dir,
+                                    index,
+                                    total,
+                                },
+                            )
+                        }))
+                        .into_element()
+                }
+            })),
+    )
+}
+
+fn build_empty_library(ctrl: GoBoxController, tab: LibraryTab) -> impl IntoElement {
     let has_query = !ctrl.query.get().is_empty();
     let title = if has_query {
         "没有找到匹配的视频"
     } else {
-        match page.as_ref() {
-            "收藏" => "收藏你想重温的片刻",
-            "最近播放" => "播放后，这里会留下足迹",
-            _ => "这里，还缺一部好片。",
+        match tab {
+            LibraryTab::Favorites => "收藏你想重温的片刻",
+            LibraryTab::Recent => "播放后，这里会留下足迹",
+            LibraryTab::All => "这里，还缺一部好片。",
         }
     };
     let description = if has_query {
         "换个关键词试试，或清除当前搜索条件。"
     } else {
-        match page.as_ref() {
-            "收藏" => "在视频卡片上点击爱心，即可收藏到这里。",
-            "最近播放" => "开始观看任意视频后，会自动记录进度并显示在这里。",
-            _ => "从右上角打开视频、添加文件夹，或直接拖入本地文件。",
+        match tab {
+            LibraryTab::Favorites => "在视频卡片上点击爱心，即可收藏到这里。",
+            LibraryTab::Recent => "开始观看任意视频后，会自动记录进度并显示在这里。",
+            LibraryTab::All => "从右上角打开视频、添加文件夹，或直接拖入本地文件。",
         }
     };
 
     let emblem = if has_query {
         om::icon(IconName::Search).size(20.0).into_element()
     } else {
-        match page.as_ref() {
-            "收藏" => om::icon(IconName::Heart).size(20.0).into_element(),
-            "最近播放" => media_svg(MediaGlyph::History, 20.0).into_element(),
-            _ => media_svg(MediaGlyph::Film, 20.0).into_element(),
+        match tab {
+            LibraryTab::Favorites => om::icon(IconName::Heart).size(20.0).into_element(),
+            LibraryTab::Recent => media_svg(MediaGlyph::History, 20.0).into_element(),
+            LibraryTab::All => media_svg(MediaGlyph::Film, 20.0).into_element(),
         }
     };
 
@@ -650,7 +904,11 @@ fn build_empty_library(ctrl: GoBoxController) -> impl IntoElement {
     container
 }
 
-fn build_media_card(ctrl: GoBoxController, item: Media) -> impl IntoElement {
+fn build_media_card(
+    ctrl: GoBoxController,
+    item: Media,
+    motion_ctx: CardMotionCtx,
+) -> impl IntoElement {
     let key = thumbnail_key(&item);
     let path_play = item.path.clone();
     let path_fav = item.path.clone();
@@ -670,13 +928,31 @@ fn build_media_card(ctrl: GoBoxController, item: Media) -> impl IntoElement {
         format!("{ext} · {:.1} MB", item.size as f64 / 1_000_000.0)
     };
 
+    let card_motion = motion();
+    if let Some(dir) = motion_ctx.mount_dir {
+        ui::play_card_stagger(card_motion, motion_ctx.index, motion_ctx.total, dir);
+    }
+    let last_pulse = stored(untracked(|| motion_ctx.stagger_pulse.get().0));
+    effect(move || {
+        let (pulse, dir) = motion_ctx.stagger_pulse.get();
+        if last_pulse.replace(pulse) != pulse
+            && motion_ctx.grid_stage_key.get_untracked().0 == motion_ctx.epoch
+        {
+            ui::play_card_stagger(card_motion, motion_ctx.index, motion_ctx.total, dir);
+        }
+    });
+    cleanup(move || {
+        card_motion.stop();
+    });
+
     let c_thumb = ctrl.clone();
     let c_play = ctrl.clone();
     let c_fav = ctrl.clone();
     let c_queue = ctrl;
 
-    view()
-        .w(px(232.0))
+    view().bind_motion(&card_motion).child(
+        view()
+            .w(px(232.0))
         .rounded(px(ui::RADIUS_XL))
         .bg(ui::glass_card_bg())
         .bg_linear(deg(158.0))
@@ -797,7 +1073,8 @@ fn build_media_card(ctrl: GoBoxController, item: Media) -> impl IntoElement {
                                 .on_press(move || c_queue.enqueue(&path_queue)),
                         ),
                 ),
-        )
+        ),
+    )
 }
 
 // ---- Now Playing View -----------------------------------------------------
@@ -1800,7 +2077,7 @@ fn build_settings_view(ctrl: GoBoxController) -> impl IntoElement {
         ("调节音量", "up"),
         ("静音切换", "m"),
         ("全屏切换", "f"),
-        ("退出全屏 / 返回首页", "esc"),
+        ("退出全屏 / 返回视频库", "esc"),
     ];
 
     let scroll_ref = element_ref();

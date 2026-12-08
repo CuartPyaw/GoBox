@@ -297,11 +297,379 @@ pub fn toggle_bounce_spec() -> MotionSpec {
     )
 }
 
-/// Subtle vertical lift-and-fade used when switching main views from the sidebar.
-pub fn page_enter_spec() -> MotionSpec {
-    MotionSpec::new(KeyframeTiming::new(160.0).easing(Easing::EaseOut))
+/// Direction of a horizontal depth push/pop panel transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DepthDirection {
+    /// Moving forward (down the sidebar or entering Now Playing):
+    /// incoming panel slides in from the right over the receding outgoing panel.
+    Forward,
+    /// Moving backward (up the sidebar or returning from Now Playing):
+    /// outgoing panel glides off to the right revealing the emerging incoming panel.
+    Backward,
+}
+
+/// Duration (ms) of the outgoing panel's fade/slide-out curve.
+pub const DEPTH_EXIT_MS: u64 = 220;
+
+/// Unmount delay (ms) after starting a depth cross-transition before dropping
+/// the outgoing slot from the tree.
+pub const DEPTH_UNMOUNT_MS: u64 = 240;
+
+/// Crisp Apple-style spring (~260ms response, near-critically damped) for
+/// horizontal depth push/pop page transitions.
+pub fn spring_depth_push() -> Spring {
+    Spring::new(260.0).damping_ratio(0.88)
+}
+
+/// Incoming panel motion for [`depth_page_stage`].
+pub fn page_depth_enter_spec(direction: DepthDirection) -> MotionSpec {
+    match direction {
+        DepthDirection::Forward => MotionSpec::default()
+            .values(MotionChannel::Opacity, [0.15, 1.0])
+            .values(MotionChannel::TranslateX, [36.0, 0.0])
+            .values(MotionChannel::Scale, [1.0, 1.0])
+            .spring(spring_depth_push()),
+        DepthDirection::Backward => MotionSpec::default()
+            .values(MotionChannel::Opacity, [0.35, 1.0])
+            .values(MotionChannel::TranslateX, [-18.0, 0.0])
+            .values(MotionChannel::Scale, [0.965, 1.0])
+            .spring(spring_depth_push()),
+    }
+}
+
+/// Outgoing panel motion for [`depth_page_stage`].
+pub fn page_depth_exit_spec(direction: DepthDirection) -> MotionSpec {
+    match direction {
+        DepthDirection::Forward => MotionSpec::new(
+            KeyframeTiming::new(DEPTH_EXIT_MS as f32).easing(Easing::EaseOut),
+        )
+        .values(MotionChannel::Opacity, [1.0, 0.0])
+        .values(MotionChannel::TranslateX, [0.0, -18.0])
+        .values(MotionChannel::Scale, [1.0, 0.965]),
+        DepthDirection::Backward => MotionSpec::new(
+            KeyframeTiming::new((DEPTH_EXIT_MS - 10) as f32).easing(Easing::EaseOut),
+        )
+        .values(MotionChannel::Opacity, [1.0, 0.0])
+        .values(MotionChannel::TranslateX, [0.0, 36.0])
+        .values(MotionChannel::Scale, [1.0, 1.0]),
+    }
+}
+
+/// Maximum number of leading media cards that cascade with a stagger delay so
+/// large libraries never leave offscreen items waiting to settle.
+pub const MAX_STAGGER_CARDS: usize = 8;
+
+/// Per-card cascade interval (ms) for library card in-place bounce waves.
+pub const CARD_STAGGER_STEP_MS: f32 = 35.0;
+
+/// Lively Apple-style spring (~260ms response, damping ratio 0.72) with a subtle
+/// upward overshoot for in-place video card bounce transitions.
+pub fn spring_card_bounce() -> Spring {
+    Spring::new(260.0).damping_ratio(0.72)
+}
+
+/// Computes the stagger delay (ms) for card `index` out of `total`, cascading
+/// left-to-right on [`DepthDirection::Forward`] and right-to-left on
+/// [`DepthDirection::Backward`] across the leading [`MAX_STAGGER_CARDS`] items.
+pub fn card_stagger_delay_ms(index: usize, total: usize, direction: DepthDirection) -> f32 {
+    let capped_total = total.min(MAX_STAGGER_CARDS);
+    if capped_total <= 1 || index >= capped_total {
+        return 0.0;
+    }
+    let order = match direction {
+        DepthDirection::Forward => index,
+        DepthDirection::Backward => capped_total - 1 - index,
+    };
+    order as f32 * CARD_STAGGER_STEP_MS
+}
+
+/// Triggers an in-place vertical bounce (`+10px -> 0` Y, `0.94 -> 1.0` scale,
+/// `0.65 -> 1.0` opacity, zero horizontal translation) on `card_motion` with a
+/// per-card stagger wave. Keeps the existing card and cover image mounted in
+/// place so tab switches feel lively with zero horizontal drift or ghosting.
+pub fn play_card_stagger(
+    card_motion: Motion,
+    index: usize,
+    total: usize,
+    direction: DepthDirection,
+) {
+    card_motion.stop();
+    if reduce_motion() {
+        card_motion.reset();
+        return;
+    }
+    let delay_ms = card_stagger_delay_ms(index, total, direction);
+    card_motion.value(MotionChannel::Opacity).set(0.65);
+    card_motion.value(MotionChannel::TranslateY).set(10.0);
+    card_motion.value(MotionChannel::Scale).set(0.94);
+    let mut spec = MotionSpec::default()
+        .values(MotionChannel::Opacity, [0.65, 1.0])
+        .values(MotionChannel::TranslateY, [10.0, 0.0])
+        .values(MotionChannel::Scale, [0.94, 1.0])
+        .spring(spring_card_bounce());
+    if delay_ms > 0.0 {
+        spec = spec.timing(|t| t.delay(delay_ms));
+    }
+    let _ = card_motion.play(spec);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StageTransition {
+    DepthPush,
+    Crossfade,
+}
+
+fn page_crossfade_enter_spec() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(200.0).easing(Easing::EaseOut))
+        .values(MotionChannel::Opacity, [0.25, 1.0])
+}
+
+fn page_crossfade_exit_spec() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(180.0).easing(Easing::EaseOut))
+        .values(MotionChannel::Opacity, [1.0, 0.0])
+}
+
+/// Two-slot ping-pong stage that performs macOS/iOS-style horizontal depth
+/// push/pop cross-transitions whenever `key()` changes.
+///
+/// The outgoing slot keeps its already-mounted live subtree (preserving scroll
+/// offset, thumbnails, and video frame) while animating out as non-interactive,
+/// eliminating any black flash between pages and cleanly supporting rapid
+/// interruptions.
+pub fn depth_page_stage<K, E>(
+    key: impl Fn() -> K + 'static,
+    direction: impl Fn(&K, &K) -> DepthDirection + 'static,
+    render: impl Fn(K) -> E + Clone + 'static,
+) -> View
+where
+    K: Clone + PartialEq + 'static,
+    E: IntoElement + 'static,
+{
+    page_stage_inner(key, direction, StageTransition::DepthPush, render)
+}
+
+/// Two-slot ping-pong stage that crossfades in place (zero horizontal or
+/// vertical translation) whenever `key()` changes, pairing cleanly with
+/// in-place card bounce animations inside the incoming content.
+pub fn crossfade_page_stage<K, E>(
+    key: impl Fn() -> K + 'static,
+    render: impl Fn(K) -> E + Clone + 'static,
+) -> View
+where
+    K: Clone + PartialEq + 'static,
+    E: IntoElement + 'static,
+{
+    page_stage_inner(
+        key,
+        |_, _| DepthDirection::Forward,
+        StageTransition::Crossfade,
+        render,
+    )
+}
+
+fn page_stage_inner<K, E>(
+    key: impl Fn() -> K + 'static,
+    direction: impl Fn(&K, &K) -> DepthDirection + 'static,
+    transition: StageTransition,
+    render: impl Fn(K) -> E + Clone + 'static,
+) -> View
+where
+    K: Clone + PartialEq + 'static,
+    E: IntoElement + 'static,
+{
+    let initial = untracked(&key);
+    let slot_keys = [
+        signal(Some((0u64, initial.clone()))),
+        signal(None::<(u64, K)>),
+    ];
+    let slot_active = [signal(true), signal(false)];
+    let slot_z = [signal(1i32), signal(0i32)];
+    let slot_motions = [motion(), motion()];
+    let active_slot = stored(0usize);
+    let prev_key = stored(initial);
+    let generation = stored(0u64);
+
+    effect(move || {
+        let next = key();
+        untracked(|| {
+            let prev = prev_key.with(|p| p.clone());
+            if prev == next {
+                return;
+            }
+            prev_key.replace(next.clone());
+            let current_gen = generation.get().wrapping_add(1);
+            generation.replace(current_gen);
+
+            let old_idx = active_slot.get();
+            let new_idx = 1 - old_idx;
+
+            if reduce_motion() {
+                slot_motions[0].reset();
+                slot_motions[1].reset();
+                slot_active[old_idx].set(false);
+                slot_keys[old_idx].set(None);
+                slot_z[old_idx].set(0);
+                slot_z[new_idx].set(1);
+                slot_active[new_idx].set(true);
+                slot_keys[new_idx].set(Some((current_gen, next)));
+                active_slot.replace(new_idx);
+                return;
+            }
+
+            let out_m = slot_motions[old_idx];
+            let in_m = slot_motions[new_idx];
+            out_m.stop();
+            in_m.stop();
+
+            // Animate the existing live slot out without rebuilding it.
+            slot_active[old_idx].set(false);
+
+            let unmount_ms = match transition {
+                StageTransition::DepthPush => {
+                    let dir = direction(&prev, &next);
+                    match dir {
+                        DepthDirection::Forward => {
+                            slot_z[old_idx].set(0);
+                            slot_z[new_idx].set(1);
+                        }
+                        DepthDirection::Backward => {
+                            slot_z[new_idx].set(0);
+                            slot_z[old_idx].set(1);
+                        }
+                    }
+                    let _ = out_m.play(page_depth_exit_spec(dir));
+                    match dir {
+                        DepthDirection::Forward => {
+                            in_m.value(MotionChannel::Opacity).set(0.15);
+                            in_m.value(MotionChannel::TranslateX).set(36.0);
+                            in_m.value(MotionChannel::Scale).set(1.0);
+                        }
+                        DepthDirection::Backward => {
+                            in_m.value(MotionChannel::Opacity).set(0.35);
+                            in_m.value(MotionChannel::TranslateX).set(-18.0);
+                            in_m.value(MotionChannel::Scale).set(0.965);
+                        }
+                    }
+                    slot_active[new_idx].set(true);
+                    slot_keys[new_idx].set(Some((current_gen, next)));
+                    let _ = in_m.play(page_depth_enter_spec(dir));
+                    DEPTH_UNMOUNT_MS
+                }
+                StageTransition::Crossfade => {
+                    slot_z[old_idx].set(0);
+                    slot_z[new_idx].set(1);
+                    let _ = out_m.play(page_crossfade_exit_spec());
+                    in_m.value(MotionChannel::Opacity).set(0.25);
+                    slot_active[new_idx].set(true);
+                    slot_keys[new_idx].set(Some((current_gen, next)));
+                    let _ = in_m.play(page_crossfade_enter_spec());
+                    200
+                }
+            };
+
+            active_slot.replace(new_idx);
+
+            drop(set_timeout(Duration::from_millis(unmount_ms), move || {
+                if generation.get() == current_gen {
+                    slot_keys[old_idx].set(None);
+                    slot_motions[old_idx].reset();
+                }
+            }));
+        });
+    });
+
+    cleanup(move || {
+        slot_motions[0].stop();
+        slot_motions[1].stop();
+    });
+
+    let build_slot = |idx: usize| {
+        let key_sig = slot_keys[idx];
+        let active_sig = slot_active[idx];
+        let z_sig = slot_z[idx];
+        let slot_motion = slot_motions[idx];
+        let render = render.clone();
+        view()
+            .absolute()
+            .inset_0()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .z_index(move || z_sig.get())
+            .pointer_events(move || {
+                if active_sig.get() {
+                    PointerEvents::Auto
+                } else {
+                    PointerEvents::None
+                }
+            })
+            .accessibility_elements_hidden(move || !active_sig.get())
+            .bind_motion(&slot_motion)
+            .child(dynamic(move || key_sig.get().map(|(_, k)| render(k))))
+    };
+
+    view()
+        .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .relative()
+        .overflow_hidden()
+        .child(build_slot(0))
+        .child(build_slot(1))
+}
+
+fn vertical_reveal_enter_spec() -> MotionSpec {
+    MotionSpec::default()
         .values(MotionChannel::Opacity, [0.0, 1.0])
-        .values(MotionChannel::TranslateY, [8.0, 0.0])
+        .values(MotionChannel::TranslateY, [14.0, 0.0])
+        .spring(spring_reveal())
+}
+
+fn vertical_reveal_exit_spec() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(160.0).easing(Easing::EaseIn))
+        .values(MotionChannel::Opacity, [1.0, 0.0])
+        .values(MotionChannel::TranslateY, [0.0, 10.0])
+}
+
+/// Smoothly expands/collapses a docked bottom bar (such as the floating
+/// mini-player) with clipped spring height and subtle vertical fade/slide.
+pub fn vertical_reveal_slide<E: IntoElement + 'static>(
+    open: Memo<bool>,
+    content: impl Fn() -> E + 'static,
+) -> impl IntoElement {
+    let slide_motion = motion();
+    let initial = untracked(|| open.get());
+    let was_open = stored(initial);
+
+    effect(move || {
+        let is_open = open.get();
+        untracked(|| {
+            if was_open.replace(is_open) == is_open {
+                return;
+            }
+            slide_motion.stop();
+            if reduce_motion() {
+                slide_motion.reset();
+                return;
+            }
+            if is_open {
+                slide_motion.value(MotionChannel::Opacity).set(0.0);
+                slide_motion.value(MotionChannel::TranslateY).set(14.0);
+                let _ = slide_motion.play(vertical_reveal_enter_spec());
+            } else {
+                let _ = slide_motion.play(vertical_reveal_exit_spec());
+            }
+        });
+    });
+
+    cleanup(move || {
+        slide_motion.stop();
+    });
+
+    nsh_base::collapsible()
+        .open(move || open.get())
+        .reveal(true)
+        .reveal_spring(Some(spring_reveal()))
+        .content(view().bind_motion(&slide_motion).child(content()))
 }
 
 /// Scroll offset (in points) past which the floating "回到顶部" button appears.
@@ -1932,4 +2300,46 @@ pub fn toaster() -> impl IntoElement {
         let _ = PENDING_TOASTS.try_with(|p| p.borrow_mut().clear());
     });
     store.view()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn card_stagger_delay_cascades_by_direction_and_caps_large_libraries() {
+        assert_eq!(card_stagger_delay_ms(0, 1, DepthDirection::Forward), 0.0);
+        assert_eq!(card_stagger_delay_ms(0, 2, DepthDirection::Forward), 0.0);
+        assert_eq!(
+            card_stagger_delay_ms(1, 2, DepthDirection::Forward),
+            CARD_STAGGER_STEP_MS
+        );
+        assert_eq!(
+            card_stagger_delay_ms(0, 2, DepthDirection::Backward),
+            CARD_STAGGER_STEP_MS
+        );
+        assert_eq!(card_stagger_delay_ms(1, 2, DepthDirection::Backward), 0.0);
+
+        // Large libraries cap stagger to the first MAX_STAGGER_CARDS visible items.
+        assert_eq!(
+            card_stagger_delay_ms(MAX_STAGGER_CARDS - 1, 50, DepthDirection::Forward),
+            (MAX_STAGGER_CARDS - 1) as f32 * CARD_STAGGER_STEP_MS
+        );
+        assert_eq!(
+            card_stagger_delay_ms(MAX_STAGGER_CARDS, 50, DepthDirection::Forward),
+            0.0
+        );
+        assert_eq!(
+            card_stagger_delay_ms(0, 50, DepthDirection::Backward),
+            (MAX_STAGGER_CARDS - 1) as f32 * CARD_STAGGER_STEP_MS
+        );
+        assert_eq!(
+            card_stagger_delay_ms(MAX_STAGGER_CARDS - 1, 50, DepthDirection::Backward),
+            0.0
+        );
+        assert_eq!(
+            card_stagger_delay_ms(MAX_STAGGER_CARDS, 50, DepthDirection::Backward),
+            0.0
+        );
+    }
 }

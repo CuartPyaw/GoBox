@@ -1,0 +1,282 @@
+name: Release (Omarchy / Arch Linux)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      pkgrel:
+        description: "Arch pkgrel (dry-run packaging test)"
+        required: false
+        default: "1"
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-package:
+    name: Build & Package Arch x86_64
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+      options: --user root
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.cargo-cache
+      CARGO_TERM_COLOR: always
+    outputs:
+      src_version: ${{ steps.meta.outputs.src_version }}
+      pkg_file: ${{ steps.pkg.outputs.pkg_file }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      is_tag: ${{ steps.meta.outputs.is_tag }}
+      tag: ${{ steps.meta.outputs.tag }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Arch build and test dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            rust \
+            pkgconf \
+            gtk4 \
+            mpv \
+            ffmpeg \
+            desktop-file-utils \
+            hicolor-icon-theme \
+            noto-fonts \
+            python
+
+      - name: Resolve and validate release version
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            ./scripts/check-version-sync.sh --tag "$TAG"
+            SRC_VERSION="${TAG#v}"
+            IS_TAG="true"
+          else
+            ./scripts/check-version-sync.sh
+            SRC_VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+            TAG="v${SRC_VERSION}"
+            IS_TAG="false"
+          fi
+
+          if [[ "$SRC_VERSION" == *-* ]]; then
+            IS_PRERELEASE="true"
+          else
+            IS_PRERELEASE="false"
+          fi
+
+          {
+            echo "src_version=${SRC_VERSION}"
+            echo "tag=${TAG}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+            echo "is_tag=${IS_TAG}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cargo-cache/registry/index
+            .cargo-cache/registry/cache
+            .cargo-cache/git/db
+            target
+          key: arch-x86_64-release-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            arch-x86_64-release-
+            arch-x86_64-ci-
+
+      - name: Validate desktop entry
+        run: desktop-file-validate resources/gobox.desktop
+
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --locked
+
+      - name: Build .pkg.tar.zst with makepkg
+        id: pkg
+        run: |
+          id -u builder >/dev/null 2>&1 || useradd -m builder
+          mkdir -p "$CARGO_HOME" dist
+          chown -R builder:builder "$CARGO_HOME" dist
+
+          PKGREL="${{ inputs.pkgrel || '1' }}"
+          runuser -u builder -- env \
+            CARGO_HOME="$CARGO_HOME" \
+            CARGO_TERM_COLOR=always \
+            ./scripts/package-arch.sh \
+              --version "${{ steps.meta.outputs.src_version }}" \
+              --pkgrel "$PKGREL" \
+              --nocheck \
+              --out-dir "${{ github.workspace }}/dist"
+
+          PKG_FILE="$(basename dist/gobox-*.pkg.tar.zst)"
+          echo "pkg_file=${PKG_FILE}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Arch package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gobox-arch-package
+          path: |
+            dist/gobox-*.pkg.tar.zst
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  verify-package:
+    name: Verify Install in Clean Arch Container
+    needs: build-and-package
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+      options: --user root
+
+    steps:
+      - name: Download Arch package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: gobox-arch-package
+          path: dist
+
+      - name: Verify SHA256SUMS
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+
+      - name: Install package via pacman -U and smoke-test
+        run: |
+          pacman -Syu --noconfirm --needed desktop-file-utils
+          pacman -U --noconfirm dist/gobox-*.pkg.tar.zst
+
+          EXPECTED="gobox ${{ needs.build-and-package.outputs.src_version }}"
+          ACTUAL="$(gobox --version)"
+          echo "gobox --version => ${ACTUAL}"
+          test "$ACTUAL" = "$EXPECTED"
+
+          gobox --help >/dev/null
+          desktop-file-validate /usr/share/applications/gobox.desktop
+
+          test -f /usr/share/icons/hicolor/scalable/apps/gobox.svg
+          test -f /usr/share/icons/hicolor/512x512/apps/gobox.png
+          test -f /usr/share/licenses/gobox/LICENSE
+
+          if ldd /usr/bin/gobox | grep -q "not found"; then
+            ldd /usr/bin/gobox
+            echo "错误: 存在未解析的动态库依赖" >&2
+            exit 1
+          fi
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-and-package, verify-package]
+    if: needs.build-and-package.outputs.is_tag == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Arch package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: gobox-arch-package
+          path: dist
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build-and-package.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.build-and-package.outputs.is_prerelease }}
+        run: |
+          PRERELEASE_FLAG=()
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            PRERELEASE_FLAG+=(--prerelease)
+          fi
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --repo "${{ github.repository }}" --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --repo "${{ github.repository }}" \
+              --title "GoBox ${TAG}" \
+              --generate-notes \
+              --verify-tag \
+              "${PRERELEASE_FLAG[@]}"
+          fi
+
+  prepare-pacman-repo:
+    name: Build Pacman Repo Site
+    needs: [build-and-package, verify-package, publish-release]
+    if: needs.build-and-package.outputs.is_tag == 'true' && needs.build-and-package.outputs.is_prerelease == 'false'
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+      options: --user root
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Python for index rendering
+        run: pacman -Syu --noconfirm --needed python
+
+      - name: Download Arch package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: gobox-arch-package
+          path: dist
+
+      - name: Build GitHub Pages pacman repository
+        run: |
+          OWNER_LOWER="${GITHUB_REPOSITORY_OWNER,,}"
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          REPO_URL="https://${OWNER_LOWER}.github.io/${REPO_NAME}"
+          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${{ needs.build-and-package.outputs.tag }}"
+
+          ./scripts/build-pacman-repo.sh \
+            --pkg "dist/${{ needs.build-and-package.outputs.pkg_file }}" \
+            --out pages-site \
+            --version "${{ needs.build-and-package.outputs.src_version }}" \
+            --repo-url "$REPO_URL" \
+            --release-url "$RELEASE_URL"
+
+      - name: Upload pacman repo site artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pages-site-dir
+          path: pages-site
+          include-hidden-files: true
+          if-no-files-found: error
+
+  deploy-pages:
+    name: Deploy Pacman Repo to GitHub Pages
+    needs: prepare-pacman-repo
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Download pacman repo site artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: pages-site-dir
+          path: pages-site
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages-site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

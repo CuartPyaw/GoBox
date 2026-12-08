@@ -1,0 +1,66 @@
+name: CI (Omarchy / Arch Linux)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-and-test:
+    name: Arch x86_64 Check & Test
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+      options: --user root
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.cargo-cache
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Arch build and test dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            rust \
+            pkgconf \
+            gtk4 \
+            mpv \
+            ffmpeg \
+            desktop-file-utils \
+            hicolor-icon-theme \
+            noto-fonts \
+            python
+
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cargo-cache/registry/index
+            .cargo-cache/registry/cache
+            .cargo-cache/git/db
+            target
+          key: arch-x86_64-ci-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            arch-x86_64-ci-
+
+      - name: Verify version metadata sync
+        run: ./scripts/check-version-sync.sh
+
+      - name: Validate desktop entry
+        run: desktop-file-validate resources/gobox.desktop
+
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --locked

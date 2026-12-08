@@ -5,7 +5,7 @@
 ## 已实现
 
 - **固定 Apple 液态玻璃界面**：启动即锁定深色影院液态玻璃色板与光学令牌（不跟随外部主题、无主题切换项），通过原生多层内高光与渐变呈现通透悬浮玻璃质感，零离屏纹理读回开销。
-- **完整媒体库与导航**：首页、视频库、最近播放、收藏、正在播放、迷你播放器、设置与快捷键。
+- **完整媒体库与导航**：视频库、最近播放、收藏、正在播放、迷你播放器、设置与快捷键。
 - **XDG Desktop Portal 原生对话框**：通过 GTK 4 `FileDialog` 调用系统默认文件门户（如 Omarchy 的 Strata），支持多文件打开、文件夹递归导入、外挂字幕选择、截图保存及文件/字幕拖放。
 - **真实缩略图与无阻塞视频表面**：`gobox.video` 原生组件通过 `gdk::MemoryTexture`（`R8g8b8x8`）将 `libmpv` 渲染帧上传至 GTK 4 渲染管线（最高 **1920 × 1080**），切换至迷你播放器时后台音频持续无缝播放。
 - **进度悬浮预览**：鼠标悬浮或拖动进度条时，在进度条上方显示所指时间的 320×180 单帧缩略图与时间戳；40 毫秒防抖、32 帧 FIFO 缓存、文件变更自动失效，单纯悬浮不改变播放位置。
@@ -33,9 +33,39 @@ Debian / Ubuntu（24.04+）：
 sudo apt install libgtk-4-dev libmpv2
 ```
 
-## 安装
+## 安装（Omarchy / Arch Linux `x86_64`）
 
-用户级安装，不需要 `sudo`。二进制安装到 `~/.local/bin/gobox`，图标和桌面入口进入 `~/.local/share`，Omarchy 启动器（`Super + Space`）和系统“打开方式”会自动识别：
+### 方式一：通过官方 pacman 软件源安装（推荐，可随 `pacman -Syu` 自动更新）
+
+```sh
+sudo tee -a /etc/pacman.conf >/dev/null <<'EOF'
+
+[gobox]
+SigLevel = Optional TrustAll
+Server = https://cuartpyaw.github.io/GoBox/$arch
+EOF
+
+sudo pacman -Sy gobox
+```
+
+### 方式二：从 GitHub Releases 直接安装 `.pkg.tar.zst`
+
+从 [Releases](https://github.com/CuartPyaw/GoBox/releases) 下载对应版本的 `gobox-<version>-1-x86_64.pkg.tar.zst` 与 `SHA256SUMS`：
+
+```sh
+sha256sum -c SHA256SUMS
+sudo pacman -U gobox-*-x86_64.pkg.tar.zst
+```
+
+卸载系统包：
+
+```sh
+sudo pacman -Rns gobox
+```
+
+### 方式三：从源码用户级安装（无需 `sudo`）
+
+二进制安装到 `~/.local/bin/gobox`，图标和桌面入口进入 `~/.local/share`，Omarchy 启动器（`Super + Space`）和系统“打开方式”会自动识别（若随后改用 `pacman` 安装，建议先执行 `make uninstall` 避免用户级桌面入口覆盖系统包）：
 
 ```sh
 make install
@@ -45,16 +75,31 @@ make install
 
 ```sh
 gobox
+gobox --version
 gobox "电影.mkv"
 gobox ~/Videos
 gobox --data-dir /path/to/state
 ```
 
-卸载：
+卸载用户级安装：
 
 ```sh
 make uninstall
 ```
+
+## 打包与发布（Omarchy）
+
+本地构建 Arch / Omarchy 软件包（产出位于 `dist/`）：
+
+```sh
+./scripts/package-arch.sh
+```
+
+GitHub Actions 自动发布流程：
+
+1. 同步更新 `Cargo.toml`、`nsh.json` 与 `packaging/arch/PKGBUILD` 中的版本号并提交。
+2. 推送与版本号一致的标签（如 `git tag v0.2.0 && git push origin v0.2.0`）。
+3. Workflow 会在 Arch Linux 容器内自动完成版本校验、`clippy`、`cargo test`、`makepkg` 打包、纯净容器 `pacman -U` 实装验包、发布 GitHub Release；正式版（不含 `-` 预发布后缀）会自动更新 GitHub Pages pacman 软件源（首次发布前需在仓库 **Settings → Pages** 将 Source 设为 **GitHub Actions**）。
 
 ## 开发与运行
 
@@ -90,7 +135,7 @@ thumbnails/*.jpg      可重新生成的 480×270 封面缩略图缓存
 | 调节音量 | ↑ / ↓ |
 | 静音切换 | M |
 | 全屏切换 | F / F11 / 双击画面 |
-| 退出全屏，或返回首页 | Esc |
+| 退出全屏，或返回视频库 | Esc |
 
 当搜索输入框或滑块拥有键盘焦点时，控件自身的编辑与方向键优先响应。
 

@@ -1,0 +1,46 @@
+# Maintainer: CuartPyaw <https://github.com/CuartPyaw/GoBox>
+
+pkgname=gobox
+pkgver=0.2.0
+_srcver="${pkgver}"
+pkgrel=1
+pkgdesc="Local video player for Omarchy built with NSH, nsh-omarchy, and libmpv"
+arch=('x86_64')
+url="https://github.com/CuartPyaw/GoBox"
+license=('GPL-3.0-or-later')
+depends=('gtk4' 'mpv' 'hicolor-icon-theme')
+makedepends=('rust' 'cargo' 'pkgconf')
+checkdepends=('ffmpeg')
+options=('!lto' '!debug')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${_srcver}.tar.gz")
+sha256sums=('SKIP')
+
+_srcdir="GoBox-${_srcver}"
+
+prepare() {
+    cd "$_srcdir"
+    if [[ "${CARGO_NET_OFFLINE:-false}" != "true" ]]; then
+        cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+    fi
+}
+
+build() {
+    cd "$_srcdir"
+    export CARGO_TARGET_DIR=target
+    cargo build --frozen --release
+}
+
+check() {
+    cd "$_srcdir"
+    export CARGO_TARGET_DIR=target
+    cargo test --frozen
+}
+
+package() {
+    cd "$_srcdir"
+    install -Dm755 "target/release/gobox" "$pkgdir/usr/bin/gobox"
+    install -Dm644 "resources/gobox.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/gobox.svg"
+    install -Dm644 "resources/gobox.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/gobox.png"
+    install -Dm644 "resources/gobox.desktop" "$pkgdir/usr/share/applications/gobox.desktop"
+    install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

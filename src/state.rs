@@ -33,7 +33,7 @@ use crate::{
     ui::{self, Toast},
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchConfig {
     pub data_dir: PathBuf,
     pub initial_paths: Vec<PathBuf>,
@@ -52,8 +52,18 @@ impl Default for LaunchConfig {
     }
 }
 
+pub const VERSION_TEXT: &str = concat!("gobox ", env!("CARGO_PKG_VERSION"));
+pub const HELP_TEXT: &str = "Usage: gobox [--data-dir <DIR>] [VIDEO_OR_FOLDER...]\n\nOptions:\n  -data-dir, --data-dir <DIR>  媒体库和缩略图保存目录\n  -V, --version                显示版本信息\n  -h, --help                   显示帮助信息";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CliAction {
+    Run(LaunchConfig),
+    PrintHelp,
+    PrintVersion,
+}
+
 impl LaunchConfig {
-    pub fn from_args<I, S>(args: I) -> Result<Self, String>
+    pub fn parse_args<I, S>(args: I) -> Result<CliAction, String>
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
@@ -72,15 +82,32 @@ impl LaunchConfig {
             {
                 cfg.data_dir = PathBuf::from(val);
             } else if arg == "-h" || arg == "--help" {
-                println!(
-                    "Usage: gobox [--data-dir <DIR>] [VIDEO_OR_FOLDER...]\n\nOptions:\n  -data-dir, --data-dir <DIR>  媒体库和缩略图保存目录"
-                );
-                std::process::exit(0);
+                return Ok(CliAction::PrintHelp);
+            } else if arg == "-V" || arg == "--version" {
+                return Ok(CliAction::PrintVersion);
             } else {
                 cfg.initial_paths.push(PathBuf::from(arg));
             }
         }
-        Ok(cfg)
+        Ok(CliAction::Run(cfg))
+    }
+
+    pub fn from_args<I, S>(args: I) -> Result<Self, String>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        match Self::parse_args(args)? {
+            CliAction::Run(cfg) => Ok(cfg),
+            CliAction::PrintHelp => {
+                println!("{HELP_TEXT}");
+                std::process::exit(0);
+            }
+            CliAction::PrintVersion => {
+                println!("{VERSION_TEXT}");
+                std::process::exit(0);
+            }
+        }
     }
 }
 
@@ -391,7 +418,7 @@ impl GoBoxController {
         };
 
         let ctrl = Self {
-            page: signal(SharedString::from("首页")),
+            page: signal(SharedString::from("视频库")),
             scroll_top_tick: signal(0),
             query: signal(SharedString::from("")),
             items: signal(initial_items),
@@ -593,7 +620,7 @@ impl GoBoxController {
         }
         if self.page.get_untracked() != target_str {
             self.page.set(target_str);
-            if target != "正在播放" && target != "设置" {
+            if target != "正在播放" && target != "设置" && !self.query.get_untracked().is_empty() {
                 self.query.set("".into());
             }
         } else {
@@ -603,16 +630,20 @@ impl GoBoxController {
 
     pub fn filtered_items(&self) -> Vec<Media> {
         let page = self.page.get();
+        self.filtered_items_for(page.as_ref())
+    }
+
+    pub fn filtered_items_for(&self, page: &str) -> Vec<Media> {
         let q = self.query.get().to_lowercase();
         let mut list: Vec<Media> = self
             .items
             .get()
             .into_iter()
             .filter(|item| {
-                if page.as_ref() == "收藏" && !item.favorite {
+                if page == "收藏" && !item.favorite {
                     return false;
                 }
-                if page.as_ref() == "最近播放" && item.last_played.is_none() {
+                if page == "最近播放" && item.last_played.is_none() {
                     return false;
                 }
                 if !q.is_empty() && !item.title.to_lowercase().contains(&q) {
@@ -622,7 +653,7 @@ impl GoBoxController {
             })
             .collect();
 
-        if page.as_ref() == "首页" || page.as_ref() == "最近播放" {
+        if page == "最近播放" {
             list.sort_by_key(|a| std::cmp::Reverse(a.last_played));
         }
         for item in &list {
@@ -1403,5 +1434,34 @@ mod tests {
         assert_eq!(long.first().copied(), Some(0));
         assert_eq!(long.last().copied(), Some(7199));
         assert!(long.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn parse_args_supports_version_help_and_data_dir() {
+        assert_eq!(
+            LaunchConfig::parse_args(["--version"]).unwrap(),
+            CliAction::PrintVersion
+        );
+        assert_eq!(
+            LaunchConfig::parse_args(["-V"]).unwrap(),
+            CliAction::PrintVersion
+        );
+        assert_eq!(
+            LaunchConfig::parse_args(["--help"]).unwrap(),
+            CliAction::PrintHelp
+        );
+        assert_eq!(
+            LaunchConfig::parse_args(["-h"]).unwrap(),
+            CliAction::PrintHelp
+        );
+        assert_eq!(VERSION_TEXT, format!("gobox {}", env!("CARGO_PKG_VERSION")));
+
+        let CliAction::Run(cfg) =
+            LaunchConfig::parse_args(["--data-dir=/tmp/gobox-test", "movie.mkv"]).unwrap()
+        else {
+            panic!("expected Run action");
+        };
+        assert_eq!(cfg.data_dir, PathBuf::from("/tmp/gobox-test"));
+        assert_eq!(cfg.initial_paths, vec![PathBuf::from("movie.mkv")]);
     }
 }

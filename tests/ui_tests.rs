@@ -31,7 +31,7 @@ fn start_headless(cfg: LaunchConfig) -> Headless {
 }
 
 #[test]
-fn empty_home_sidebar_navigation_and_settings() {
+fn empty_library_sidebar_navigation_and_settings() {
     let _guard = UI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().expect("tempdir");
 
@@ -43,7 +43,10 @@ fn empty_home_sidebar_navigation_and_settings() {
     });
 
     app.wait_for("text:这里，还缺一部好片。")
-        .expect("empty home state");
+        .expect("empty library state");
+    assert!(!app.shows("首页"));
+    assert!(app.shows("全部视频"));
+    assert!(app.shows("你的所有视频，井井有条。"));
     assert!(!app.shows("好故事，值得一块好银幕。"));
     assert!(app.shows("0 个本地视频"));
     assert!(app.screen().matches("id:add-folder-btn").unwrap());
@@ -82,6 +85,7 @@ fn empty_home_sidebar_navigation_and_settings() {
     assert!(!app.shows("Tokyo Night"));
     assert!(!app.shows("Flexoki Light"));
     assert!(app.shows("播放与隐私"));
+    assert!(app.shows("退出全屏 / 返回视频库"));
     assert!(app.shows("space"));
     assert!(app.shows("esc"));
 }
@@ -151,6 +155,8 @@ fn library_cards_search_favorite_queue_player_and_mini_player() {
     app.press("收藏 千与千寻").expect("toggle favorite");
     app.press("text:收藏").expect("open favorites");
     app.wait_for("text:我的收藏").expect("favorites section");
+    app.wait_for_gone("text:星际穿越", nsh_testing::WAIT)
+        .expect("outgoing library slot unmounts after depth exit");
     assert!(app.shows("千与千寻"));
     assert!(!app.shows("星际穿越"));
 
@@ -161,6 +167,8 @@ fn library_cards_search_favorite_queue_player_and_mini_player() {
     app.press("播放 千与千寻").expect("play card");
     app.wait_for("label:播放队列")
         .expect("now playing queue toggle button");
+    app.wait(Duration::from_millis(320))
+        .expect("settle now playing depth push transition");
     let player_style = app
         .screen()
         .view_style("label:播放队列")
@@ -168,7 +176,7 @@ fn library_cards_search_favorite_queue_player_and_mini_player() {
         .expect("player header button present");
     assert!(
         player_style.effective_opacity > 0.98,
-        "now playing view should skip page fade and show immediately, got {}",
+        "now playing view should settle to full opacity after depth transition, got {}",
         player_style.effective_opacity
     );
     assert!(app.shows("1×"));
@@ -424,7 +432,7 @@ fn smooth_scroll_back_to_top_and_queue_reveal() {
     // 1. Section header scrolls with content, and back-to-top button appears past 240px.
     let section_initial_y = app
         .screen()
-        .layout("text:最近添加与播放")
+        .layout("text:全部视频")
         .expect("read initial section layout")
         .expect("section layout present")
         .bounds
@@ -451,7 +459,7 @@ fn smooth_scroll_back_to_top_and_queue_reveal() {
 
     let section_scrolled_y = app
         .screen()
-        .layout("text:最近添加与播放")
+        .layout("text:全部视频")
         .expect("read scrolled section layout")
         .expect("section layout still present")
         .bounds
@@ -470,7 +478,7 @@ fn smooth_scroll_back_to_top_and_queue_reveal() {
         .expect("back-to-top button hides after returning to top");
     let section_returned_y = app
         .screen()
-        .layout("text:最近添加与播放")
+        .layout("text:全部视频")
         .expect("read returned section layout")
         .expect("section layout present after return")
         .bounds
@@ -487,8 +495,8 @@ fn smooth_scroll_back_to_top_and_queue_reveal() {
         .expect("scroll library down again");
     app.wait_for("id:back-to-top")
         .expect("back-to-top shown before sidebar re-click");
-    app.press("text:首页")
-        .expect("re-click active 首页 sidebar item");
+    app.press("text:视频库")
+        .expect("re-click active 视频库 sidebar item");
     app.wait_for_gone("id:back-to-top", nsh_testing::WAIT)
         .expect("re-clicking active sidebar item scrolls library back to top");
 
@@ -669,7 +677,7 @@ fn library_header_actions_alignment_scroll_invariance_and_search_clear() {
     // 2. Scrolling the library moves the section title, while both header action buttons stay fixed.
     let section_y_before = app
         .screen()
-        .layout("text:最近添加与播放")
+        .layout("text:全部视频")
         .expect("section layout")
         .expect("section present")
         .bounds
@@ -684,7 +692,7 @@ fn library_header_actions_alignment_scroll_invariance_and_search_clear() {
 
     let section_y_after = app
         .screen()
-        .layout("text:最近添加与播放")
+        .layout("text:全部视频")
         .expect("section scrolled layout")
         .expect("section still present")
         .bounds
@@ -751,6 +759,386 @@ fn library_header_actions_alignment_scroll_invariance_and_search_clear() {
         .expect("press empty-state clear-search");
     app.wait_for("text:样片 01")
         .expect("empty-state clear restores library cards");
+
+    set_test_config(None);
+}
+
+#[test]
+fn depth_page_transitions_keep_library_chrome_fixed_and_settle_cleanly() {
+    let _guard = UI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let v1 = dir.path().join("星际穿越.mkv");
+    let v2 = dir.path().join("千与千寻.mp4");
+    fs::write(&v1, b"video1").expect("v1");
+    fs::write(&v2, b"video2").expect("v2");
+
+    let lib_path = dir.path().join("library.json");
+    let mut lib = Library::load(&lib_path).expect("load empty");
+    lib.merge(vec![
+        Media {
+            path: v1.to_string_lossy().into_owned(),
+            title: "星际穿越".into(),
+            size: 12_500_000,
+            modified: Utc::now(),
+            position: 45.0,
+            duration: 300.0,
+            last_played: Some(Utc::now()),
+            favorite: false,
+        },
+        Media {
+            path: v2.to_string_lossy().into_owned(),
+            title: "千与千寻".into(),
+            size: 8_400_000,
+            modified: Utc::now(),
+            position: 0.0,
+            duration: 180.0,
+            last_played: None,
+            favorite: true,
+        },
+    ]);
+    lib.save().expect("seed library.json");
+
+    let mut app = start_headless(LaunchConfig {
+        data_dir: dir.path().to_path_buf(),
+        initial_paths: Vec::new(),
+        silent: true,
+        enable_mpv: false,
+    });
+
+    app.wait_for("text:全部视频").expect("library loaded");
+
+    let read_header_rect = |app: &Headless| {
+        let header = app
+            .screen()
+            .layout("id:library-header")
+            .expect("header layout")
+            .expect("header present")
+            .bounds;
+        let search = app
+            .screen()
+            .layout("id:search-video")
+            .expect("search layout")
+            .expect("search present")
+            .bounds;
+        let folder = app
+            .screen()
+            .layout("id:add-folder-btn")
+            .expect("folder layout")
+            .expect("folder present")
+            .bounds;
+        let open = app
+            .screen()
+            .layout("id:open-video-btn")
+            .expect("open layout")
+            .expect("open present")
+            .bounds;
+        (header, search, folder, open)
+    };
+
+    let initial_chrome = read_header_rect(&app);
+
+    // 1. Switch forward & backward across all 3 library tabs: fixed chrome stays stationary,
+    //    outgoing sub-pages unmount cleanly, and incoming sub-pages settle to full opacity.
+    for (tab_label, expected_section, gone_section) in [
+        ("text:最近播放", "text:观看记录", "text:全部视频"),
+        ("text:收藏", "text:我的收藏", "text:观看记录"),
+        ("text:视频库", "text:全部视频", "text:我的收藏"),
+    ] {
+        app.press(tab_label).expect("switch library tab");
+        app.wait_for(expected_section)
+            .expect("incoming library section visible");
+        app.wait_for_gone(gone_section, nsh_testing::WAIT)
+            .expect("outgoing library section unmounted after exit");
+        app.wait(Duration::from_millis(320))
+            .expect("settle depth push spring");
+
+        let current_chrome = read_header_rect(&app);
+        assert!(
+            (current_chrome.0.origin.y.0 - initial_chrome.0.origin.y.0).abs() < 0.5
+                && (current_chrome.1.origin.x.0 - initial_chrome.1.origin.x.0).abs() < 0.5
+                && (current_chrome.2.origin.x.0 - initial_chrome.2.origin.x.0).abs() < 0.5
+                && (current_chrome.3.origin.x.0 - initial_chrome.3.origin.x.0).abs() < 0.5,
+            "fixed library header chrome must not shift when switching to {tab_label}"
+        );
+
+        let style = app
+            .screen()
+            .view_style(expected_section)
+            .expect("read incoming section style")
+            .expect("incoming section present");
+        assert!(
+            style.effective_opacity > 0.98,
+            "incoming section {expected_section} should settle to full opacity, got {}",
+            style.effective_opacity
+        );
+    }
+
+    // 2. Enter Now Playing -> leave to Library (mini-player reveals smoothly) ->
+    //    rapid-switch across Settings, Now Playing, and Library -> no stale outgoing views remain.
+    app.press("播放 千与千寻").expect("enter now playing");
+    app.wait_for("label:播放队列").expect("player visible");
+    app.wait_for_gone("text:全部视频", nsh_testing::WAIT)
+        .expect("outgoing library domain unmounted");
+
+    app.press("text:收藏").expect("leave player to favorites");
+    app.wait_for("text:我的收藏").expect("favorites visible");
+    app.wait_for("text:返回播放")
+        .expect("mini-player smoothly revealed");
+    app.wait(Duration::from_millis(340))
+        .expect("settle mini-player reveal and domain depth transition");
+    let mini_style = app
+        .screen()
+        .view_style("text:返回播放")
+        .expect("mini-player button style")
+        .expect("mini-player button present");
+    assert!(
+        mini_style.effective_opacity > 0.98,
+        "mini-player should settle to full opacity, got {}",
+        mini_style.effective_opacity
+    );
+
+    // Rapid cross-domain switches without intermediate settle waits.
+    app.press("text:设置与快捷键").expect("rapid -> settings");
+    app.press("text:正在播放").expect("rapid -> player");
+    app.press("text:视频库").expect("rapid -> library");
+
+    app.wait_for("text:全部视频")
+        .expect("final rapid destination library visible");
+    app.wait_for_gone("text:键盘快捷键", nsh_testing::WAIT)
+        .expect("settings did not leak after rapid switch");
+    app.wait_for_gone("label:播放队列", nsh_testing::WAIT)
+        .expect("player did not leak after rapid switch");
+    app.wait(Duration::from_millis(340))
+        .expect("settle final depth transition");
+
+    let final_style = app
+        .screen()
+        .view_style("text:全部视频")
+        .expect("final library style")
+        .expect("final library present");
+    assert!(
+        final_style.effective_opacity > 0.98,
+        "final library view should settle cleanly, got {}",
+        final_style.effective_opacity
+    );
+
+    // Returning to Now Playing collapses the mini-player cleanly.
+    app.press("text:返回播放").expect("return to now playing");
+    app.wait_for("label:播放队列")
+        .expect("player restored from mini-player");
+    app.wait_for_gone("text:返回播放", nsh_testing::WAIT)
+        .expect("mini-player collapsed and unmounted");
+
+    set_test_config(None);
+}
+
+#[test]
+fn identical_library_tabs_do_not_jitter_or_remount_video_covers() {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let _guard = UI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let v1 = dir.path().join("01-seek-preview-demo.mp4");
+    let v2 = dir.path().join("02-color-chapters-demo.mp4");
+    fs::write(&v1, b"video1").expect("v1");
+    fs::write(&v2, b"video2").expect("v2");
+
+    let t1 = Utc::now();
+    let t2 = t1 - chrono::Duration::seconds(10);
+    let lib_path = dir.path().join("library.json");
+    let mut lib = Library::load(&lib_path).expect("load empty");
+    lib.merge(vec![
+        Media {
+            path: v1.to_string_lossy().into_owned(),
+            title: "01-seek-preview-demo".into(),
+            size: 12_500_000,
+            modified: t1,
+            position: 17.0,
+            duration: 60.0,
+            last_played: Some(t1),
+            favorite: false,
+        },
+        Media {
+            path: v2.to_string_lossy().into_owned(),
+            title: "02-color-chapters-demo".into(),
+            size: 8_400_000,
+            modified: t2,
+            position: 15.0,
+            duration: 18.0,
+            last_played: Some(t2),
+            favorite: false,
+        },
+    ]);
+    lib.save().expect("seed library.json");
+
+    // Seed thumbnail files so build_media_card mounts real ViewKind::Image covers.
+    let thumbs_dir = dir.path().join("thumbnails");
+    fs::create_dir_all(&thumbs_dir).expect("thumbs dir");
+    let loaded_lib = Library::load(&lib_path).expect("reload lib");
+    for item in &loaded_lib.items {
+        let key = gobox::library::thumbnail_key(item);
+        fs::write(thumbs_dir.join(format!("{key}.jpg")), b"\xff\xd8\xff\xd9").expect("dummy jpg");
+    }
+
+    let mut app = start_headless(LaunchConfig {
+        data_dir: dir.path().to_path_buf(),
+        initial_paths: Vec::new(),
+        silent: true,
+        enable_mpv: false,
+    });
+
+    let recording = Arc::new(AtomicBool::new(false));
+    let image_creates = Arc::new(Mutex::new(0usize));
+    let card_bounce_starts = Arc::new(Mutex::new(0usize));
+    let card_horizontal_slides = Arc::new(Mutex::new(0usize));
+    let rec_cb = Arc::clone(&recording);
+    let img_cb = Arc::clone(&image_creates);
+    let bounce_cb = Arc::clone(&card_bounce_starts);
+    let horiz_cb = Arc::clone(&card_horizontal_slides);
+
+    app.observe(move |_step, batch| {
+        if !rec_cb.load(Ordering::Relaxed) {
+            return;
+        }
+        for item in &batch.items {
+            match item {
+                nsh_core::MountItem::Create {
+                    kind: nsh_core::ViewKind::Image,
+                    ..
+                } => {
+                    *img_cb.lock().unwrap() += 1;
+                }
+                nsh_core::MountItem::Animation(nsh_core::animation::AnimationOp::Set {
+                    value,
+                    ..
+                }) if (*value - 10.0).abs() < 0.01 => {
+                    // Card in-place bounce sets TranslateY = +10.0
+                    *bounce_cb.lock().unwrap() += 1;
+                }
+                nsh_core::MountItem::Animation(nsh_core::animation::AnimationOp::Set {
+                    value,
+                    ..
+                }) if (*value - 20.0).abs() < 0.01 || (*value + 20.0).abs() < 0.01 => {
+                    *horiz_cb.lock().unwrap() += 1;
+                }
+                _ => {}
+            }
+        }
+    });
+
+    app.wait_for("text:01-seek-preview-demo").expect("library loaded");
+    app.wait_for("text:全部视频").expect("library section");
+    assert!(app.shows("你的所有视频，井井有条。"));
+
+    // Start recording while switching across 视频库 -> 最近播放 -> 视频库,
+    // both of which show the exact same 2 video cards in the exact same order.
+    recording.store(true, Ordering::Relaxed);
+
+    for (tab_label, expected_subtitle, expected_section, gone_section) in [
+        ("text:最近播放", "从上次停下的地方，继续。", "text:观看记录", "text:全部视频"),
+        ("text:视频库", "你的所有视频，井井有条。", "text:全部视频", "text:观看记录"),
+    ] {
+        app.press(tab_label).expect("switch identical-content tab");
+        app.wait_for(expected_section)
+            .expect("incoming section title visible");
+        app.wait_for_gone(gone_section, nsh_testing::WAIT)
+            .expect("outgoing section title unmounted");
+        app.wait(Duration::from_millis(360))
+            .expect("settle in-place card bounce");
+        assert!(app.shows(expected_subtitle));
+        assert!(app.shows("01-seek-preview-demo"));
+        assert!(app.shows("02-color-chapters-demo"));
+        let card_style = app
+            .screen()
+            .view_style("text:01-seek-preview-demo")
+            .expect("read card style")
+            .expect("card present");
+        assert!(
+            card_style.effective_opacity > 0.98,
+            "bounced card should settle to full opacity, got {}",
+            card_style.effective_opacity
+        );
+    }
+
+    let recreated_images = *image_creates.lock().unwrap();
+    let identical_tab_bounces = *card_bounce_starts.lock().unwrap();
+    let horizontal_slides = *card_horizontal_slides.lock().unwrap();
+    assert_eq!(
+        recreated_images, 0,
+        "switching between tabs with identical video lists must not remount/duplicate video cover images (got {recreated_images} image creations)"
+    );
+    assert_eq!(
+        horizontal_slides, 0,
+        "video cards must bounce in place with zero horizontal translation (got {horizontal_slides})"
+    );
+    assert_eq!(
+        identical_tab_bounces, 4,
+        "switching 2 times across 2 identical video cards should play 4 in-place card bounces (got {identical_tab_bounces})"
+    );
+
+    // In-tab search filtering must NOT replay the page-switch card bounce.
+    *card_bounce_starts.lock().unwrap() = 0;
+    app.type_text("id:search-video", "01")
+        .expect("type in-tab search");
+    app.wait_for_gone("text:02-color-chapters-demo", nsh_testing::WAIT)
+        .expect("filtered out second video");
+    app.press("id:clear-search").expect("clear search");
+    app.wait_for("text:02-color-chapters-demo")
+        .expect("restored second video");
+    let in_tab_bounces = *card_bounce_starts.lock().unwrap();
+    assert_eq!(
+        in_tab_bounces, 0,
+        "in-tab search filtering must not replay page-switch card bounce (got {in_tab_bounces})"
+    );
+
+    // Switching to 收藏 (empty, different content) and back to 视频库 crossfades in place + bounces cards.
+    *card_bounce_starts.lock().unwrap() = 0;
+    app.press("text:收藏").expect("switch to empty favorites");
+    app.wait_for("text:收藏你想重温的片刻")
+        .expect("empty favorites shown");
+    app.wait_for_gone("text:01-seek-preview-demo", nsh_testing::WAIT)
+        .expect("outgoing cards unmounted when switching to empty favorites");
+
+    app.press("text:视频库").expect("return to library from favorites");
+    app.wait_for("text:01-seek-preview-demo")
+        .expect("cards restored on library");
+    app.wait_for_gone("text:收藏你想重温的片刻", nsh_testing::WAIT)
+        .expect("outgoing empty favorites unmounted");
+    app.wait(Duration::from_millis(360))
+        .expect("settle mount bounce from favorites");
+    assert_eq!(
+        *card_bounce_starts.lock().unwrap(),
+        2,
+        "returning from empty favorites to 2 cards should play in-place bounce on both cards"
+    );
+
+    // Returning from Settings domain also plays in-place card bounce cleanly.
+    *card_bounce_starts.lock().unwrap() = 0;
+    app.press("text:设置与快捷键").expect("open settings");
+    app.wait_for("text:键盘快捷键").expect("settings shown");
+    app.press("text:视频库").expect("return to library from settings");
+    app.wait_for("text:01-seek-preview-demo")
+        .expect("library cards restored from settings");
+    app.wait(Duration::from_millis(360))
+        .expect("settle mount bounce from settings");
+    assert_eq!(
+        *card_bounce_starts.lock().unwrap(),
+        2,
+        "returning from Settings to 2 cards should play in-place bounce on both cards"
+    );
+    let restored_style = app
+        .screen()
+        .view_style("text:01-seek-preview-demo")
+        .expect("read restored card style")
+        .expect("restored card present");
+    assert!(
+        restored_style.effective_opacity > 0.98,
+        "cards returning from Settings should settle to full opacity, got {}",
+        restored_style.effective_opacity
+    );
 
     set_test_config(None);
 }
