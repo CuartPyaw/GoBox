@@ -21,12 +21,14 @@ jobs:
       image: archlinux:base-devel
       options: --user root
     env:
-      CARGO_HOME: ${{ github.workspace }}/.cargo-cache
       CARGO_TERM_COLOR: always
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Configure container Cargo cache path
+        run: echo "CARGO_HOME=$PWD/.cargo-cache" >> "$GITHUB_ENV"
 
       - name: Install Arch build and test dependencies
         run: |

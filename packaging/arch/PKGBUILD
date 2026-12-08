@@ -27,6 +27,7 @@ prepare() {
 build() {
     cd "$_srcdir"
     export CARGO_TARGET_DIR=target
+    export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=${srcdir}=/"
     cargo build --frozen --release
 }
 

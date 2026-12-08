@@ -22,7 +22,6 @@ jobs:
       image: archlinux:base-devel
       options: --user root
     env:
-      CARGO_HOME: ${{ github.workspace }}/.cargo-cache
       CARGO_TERM_COLOR: always
     outputs:
       src_version: ${{ steps.meta.outputs.src_version }}
@@ -34,6 +33,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Configure container Cargo cache path
+        run: echo "CARGO_HOME=$PWD/.cargo-cache" >> "$GITHUB_ENV"
 
       - name: Install Arch build and test dependencies
         run: |
@@ -102,8 +104,8 @@ jobs:
         id: pkg
         run: |
           id -u builder >/dev/null 2>&1 || useradd -m builder
-          mkdir -p "$CARGO_HOME" dist
-          chown -R builder:builder "$CARGO_HOME" dist
+          mkdir -p "$CARGO_HOME" /tmp/gobox-dist dist
+          chown -R builder:builder "$CARGO_HOME" /tmp/gobox-dist
 
           PKGREL="${{ inputs.pkgrel || '1' }}"
           runuser -u builder -- env \
@@ -113,8 +115,9 @@ jobs:
               --version "${{ steps.meta.outputs.src_version }}" \
               --pkgrel "$PKGREL" \
               --nocheck \
-              --out-dir "${{ github.workspace }}/dist"
+              --out-dir /tmp/gobox-dist
 
+          mv /tmp/gobox-dist/* dist/
           PKG_FILE="$(basename dist/gobox-*.pkg.tar.zst)"
           echo "pkg_file=${PKG_FILE}" >> "$GITHUB_OUTPUT"
 
@@ -219,6 +222,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Configure container Cargo cache path
+        run: echo "CARGO_HOME=$PWD/.cargo-cache" >> "$GITHUB_ENV"
 
       - name: Install Python for index rendering
         run: pacman -Syu --noconfirm --needed python
