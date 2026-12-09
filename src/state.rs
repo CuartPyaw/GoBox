@@ -1,5 +1,5 @@
 //! Reactive state controller, thumbnail disk/memory cache, and 32-frame FIFO
-//! seek-bar hover preview state for GoBox.
+//! seek-bar hover preview state for Vetra.
 
 use std::{
     cell::RefCell,
@@ -24,7 +24,7 @@ use nsh_core::{
 use crate::{
     library::{
         Library, Media, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, clock, create_private_dir,
-        default_data_dir, discover, is_subtitle, thumbnail_key,
+        default_data_dir, discover, is_subtitle, migrate_legacy_data_dir, thumbnail_key,
     },
     mpv::{CancelToken, DecodeError, Decoder, PreviewFrame, SharedFrame, State as MpvState},
     player_bridge::{
@@ -46,14 +46,14 @@ impl Default for LaunchConfig {
         Self {
             data_dir: default_data_dir(),
             initial_paths: Vec::new(),
-            silent: std::env::var("GOBOX_TEST_SILENT").as_deref() == Ok("1"),
-            enable_mpv: std::env::var("GOBOX_NO_MPV").as_deref() != Ok("1"),
+            silent: std::env::var("VETRA_TEST_SILENT").as_deref() == Ok("1"),
+            enable_mpv: std::env::var("VETRA_NO_MPV").as_deref() != Ok("1"),
         }
     }
 }
 
-pub const VERSION_TEXT: &str = concat!("gobox ", env!("CARGO_PKG_VERSION"));
-pub const HELP_TEXT: &str = "Usage: gobox [--data-dir <DIR>] [VIDEO_OR_FOLDER...]\n\nOptions:\n  -data-dir, --data-dir <DIR>  媒体库和缩略图保存目录\n  -V, --version                显示版本信息\n  -h, --help                   显示帮助信息";
+pub const VERSION_TEXT: &str = concat!("vetra ", env!("CARGO_PKG_VERSION"));
+pub const HELP_TEXT: &str = "Usage: vetra [--data-dir <DIR>] [VIDEO_OR_FOLDER...]\n\nOptions:\n  -data-dir, --data-dir <DIR>  媒体库和缩略图保存目录\n  -V, --version                显示版本信息\n  -h, --help                   显示帮助信息";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CliAction {
@@ -354,7 +354,7 @@ pub fn jpeg_data_uri(bytes: &[u8]) -> SharedString {
 }
 
 #[derive(Clone)]
-pub struct GoBoxController {
+pub struct VetraController {
     pub page: Signal<SharedString>,
     pub scroll_top_tick: Signal<u64>,
     pub query: Signal<SharedString>,
@@ -391,16 +391,39 @@ pub struct GoBoxController {
     win_ref: Rc<RefCell<Option<WindowRef>>>,
 }
 
-impl GoBoxController {
+impl VetraController {
     pub fn new(cfg: LaunchConfig, win_ref: WindowRef) -> Self {
+        let migration_error = if cfg.data_dir == default_data_dir() {
+            match migrate_legacy_data_dir(&cfg.data_dir) {
+                Ok(true) => {
+                    log::info!(
+                        "migrated legacy state directory into {}",
+                        cfg.data_dir.display()
+                    );
+                    None
+                }
+                Ok(false) => None,
+                Err(err) => Some(err),
+            }
+        } else {
+            None
+        };
+
         let lib_file = cfg.data_dir.join("library.json");
-        let (lib, startup_error) = match Library::load(&lib_file) {
-            Ok(lib) => (lib, None),
-            Err(err) => {
-                // Never overwrite a corrupt library.json: keep an unbacked in-memory state.
-                let fallback = serde_json::from_str::<Library>(r#"{"items":[],"volume":80}"#)
-                    .expect("valid default json");
-                (fallback, Some(err))
+        let (lib, startup_error) = if let Some(err) = migration_error {
+            // Never create an empty library.json when legacy migration failed.
+            let fallback = serde_json::from_str::<Library>(r#"{"items":[],"volume":80}"#)
+                .expect("valid default json");
+            (fallback, Some(err))
+        } else {
+            match Library::load(&lib_file) {
+                Ok(lib) => (lib, None),
+                Err(err) => {
+                    // Never overwrite a corrupt library.json: keep an unbacked in-memory state.
+                    let fallback = serde_json::from_str::<Library>(r#"{"items":[],"volume":80}"#)
+                        .expect("valid default json");
+                    (fallback, Some(err))
+                }
             }
         };
 
@@ -703,7 +726,7 @@ impl GoBoxController {
 
         if let Some(win) = self.win_ref.borrow().as_ref() {
             let mut attrs = WindowAttributes::default();
-            attrs.title = Some(format!("{title} — GoBox"));
+            attrs.title = Some(format!("{title} — Vetra"));
             win.set(attrs);
         }
 
@@ -971,7 +994,7 @@ impl GoBoxController {
         }
         let this = self.clone();
         spawn(async move {
-            let default_name = format!("GoBox-{}.png", Local::now().format("%Y%m%d-%H%M%S"));
+            let default_name = format!("Vetra-{}.png", Local::now().format("%Y%m%d-%H%M%S"));
             let dialog = SaveDialog::new()
                 .title("保存视频截图")
                 .file_name(default_name)
@@ -1454,14 +1477,14 @@ mod tests {
             LaunchConfig::parse_args(["-h"]).unwrap(),
             CliAction::PrintHelp
         );
-        assert_eq!(VERSION_TEXT, format!("gobox {}", env!("CARGO_PKG_VERSION")));
+        assert_eq!(VERSION_TEXT, format!("vetra {}", env!("CARGO_PKG_VERSION")));
 
         let CliAction::Run(cfg) =
-            LaunchConfig::parse_args(["--data-dir=/tmp/gobox-test", "movie.mkv"]).unwrap()
+            LaunchConfig::parse_args(["--data-dir=/tmp/vetra-test", "movie.mkv"]).unwrap()
         else {
             panic!("expected Run action");
         };
-        assert_eq!(cfg.data_dir, PathBuf::from("/tmp/gobox-test"));
+        assert_eq!(cfg.data_dir, PathBuf::from("/tmp/vetra-test"));
         assert_eq!(cfg.initial_paths, vec![PathBuf::from("movie.mkv")]);
     }
 }

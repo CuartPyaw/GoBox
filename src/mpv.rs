@@ -1011,7 +1011,7 @@ impl Decoder {
         let w_clone = Arc::clone(&wake);
         let s_clone = Arc::clone(&stopped);
         let handle = thread::Builder::new()
-            .name("gobox-mpv-decoder".into())
+            .name("vetra-mpv-decoder".into())
             .spawn(move || decoder_loop(q_clone, w_clone, s_clone))
             .expect("spawn decoder thread");
 
@@ -1172,7 +1172,7 @@ impl ActiveDecoder {
         let rw_loop = Arc::clone(&render_wake);
 
         let render_thread = thread::Builder::new()
-            .name("gobox-mpv-decoder-render".into())
+            .name("vetra-mpv-decoder-render".into())
             .spawn(move || {
                 let mut w = 16_u32;
                 let mut h = 16_u32;
@@ -1556,7 +1556,7 @@ mod tests {
         let sub = dir.path().join("sub 测试.srt");
         fs::write(
             &sub,
-            "1\n00:00:00,000 --> 00:00:05,000\nGoBox subtitle\n",
+            "1\n00:00:00,000 --> 00:00:05,000\nVetra subtitle\n",
         )
         .expect("write srt");
         p.add_subtitle(sub.to_str().unwrap()).expect("add subtitle");

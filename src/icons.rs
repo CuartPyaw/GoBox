@@ -1,5 +1,5 @@
 //! Crisp Lucide-compatible media and playback SVG glyphs drawn with
-//! `currentColor` for GoBox's fixed Apple Liquid Glass interface.
+//! `currentColor` for Vetra's fixed Apple Liquid Glass interface.
 
 use crate::ui;
 use nsh_core::{
@@ -94,6 +94,15 @@ impl MediaGlyph {
             self.body()
         )
     }
+}
+
+pub const BRAND_LOGO_SVG: &str = include_str!("../resources/vetra.svg");
+
+pub fn brand_logo_svg(size_pt: f32) -> Svg {
+    svg(ImageSrc::svg_markup(BRAND_LOGO_SVG))
+        .size(px(size_pt))
+        .flex_shrink_0()
+        .accessibility_elements_hidden(true)
 }
 
 pub fn media_svg(glyph: MediaGlyph, size_pt: f32) -> Svg {

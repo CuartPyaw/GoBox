@@ -1,8 +1,8 @@
-//! Runs GoBox directly on the Linux native GTK 4 backend.
+//! Runs Vetra directly on the Linux native GTK 4 backend.
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-use gobox::state::LaunchConfig;
+use vetra::state::LaunchConfig;
 
 #[cfg(target_os = "linux")]
 use nsh_platform_linux as platform;
@@ -24,26 +24,26 @@ fn main() -> impl std::process::Termination {
     let cfg = match LaunchConfig::from_args(std::env::args().skip(1)) {
         Ok(cfg) => cfg,
         Err(err) => {
-            eprintln!("gobox: {err}");
+            eprintln!("vetra: {err}");
             std::process::exit(2);
         }
     };
 
-    gobox::state::set_process_config(cfg);
+    vetra::state::set_process_config(cfg);
 
     platform::set_ui_sets(vec![
         nsh_base::registry(),
         nsh_omarchy::registry(),
-        gobox::registry(),
+        vetra::registry(),
     ]);
-    platform::set_components(gobox::register_linux_components);
-    gobox::platform_linux::install_screenshot_hook_if_requested();
+    platform::set_components(vetra::register_linux_components);
+    vetra::platform_linux::install_screenshot_hook_if_requested();
 
     platform::run_app(
-        platform::AppSource::Rust(platform::Root::of::<gobox::App>()),
+        platform::AppSource::Rust(platform::Root::of::<vetra::App>()),
         platform::AppOptions {
-            title: "GoBox".to_owned(),
-            app_id: "org.omarchy.gobox".to_owned(),
+            title: "Vetra".to_owned(),
+            app_id: "io.github.cuartpyaw.vetra".to_owned(),
             size: (1240, 820),
             ..Default::default()
         },
@@ -52,6 +52,6 @@ fn main() -> impl std::process::Termination {
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
-    eprintln!("GoBox targets Linux with GTK 4 and libmpv.");
+    eprintln!("Vetra targets Linux with GTK 4 and libmpv.");
     std::process::exit(1);
 }

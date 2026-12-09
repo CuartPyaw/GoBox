@@ -59,7 +59,7 @@ jobs:
         run: ./scripts/check-version-sync.sh
 
       - name: Validate desktop entry
-        run: desktop-file-validate resources/gobox.desktop
+        run: desktop-file-validate resources/vetra.desktop
 
       - name: Run Clippy
         run: cargo clippy --locked --all-targets -- -D warnings

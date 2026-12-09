@@ -1,4 +1,4 @@
-# GoBox
+# Vetra
 
 基于 **NSH（Native Shell）纯 Rust + GTK 4 + libmpv** 的 Linux 本地视频播放器。采用固定的现代 **Apple 深色液态玻璃（Dark Liquid Glass）** 视觉语言（深邃冷夜极光底衬、悬浮圆角玻璃侧边栏、胶囊控制条、冰川晴空蓝强调色与镜面折射内高光边），无 QuickJS 虚拟机开销，不使用 WebView，不启动外部 MPV 播放窗口。
 
@@ -7,7 +7,7 @@
 - **固定 Apple 液态玻璃界面**：启动即锁定深色影院液态玻璃色板与光学令牌（不跟随外部主题、无主题切换项），通过原生多层内高光与渐变呈现通透悬浮玻璃质感，零离屏纹理读回开销。
 - **完整媒体库与导航**：视频库、最近播放、收藏、正在播放、迷你播放器、设置与快捷键。
 - **XDG Desktop Portal 原生对话框**：通过 GTK 4 `FileDialog` 调用系统默认文件门户（如 Omarchy 的 Strata），支持多文件打开、文件夹递归导入、外挂字幕选择、截图保存及文件/字幕拖放。
-- **真实缩略图与无阻塞视频表面**：`gobox.video` 原生组件通过 `gdk::MemoryTexture`（`R8g8b8x8`）将 `libmpv` 渲染帧上传至 GTK 4 渲染管线（最高 **1920 × 1080**），切换至迷你播放器时后台音频持续无缝播放。
+- **真实缩略图与无阻塞视频表面**：`vetra.video` 原生组件通过 `gdk::MemoryTexture`（`R8g8b8x8`）将 `libmpv` 渲染帧上传至 GTK 4 渲染管线（最高 **1920 × 1080**），切换至迷你播放器时后台音频持续无缝播放。
 - **进度悬浮预览**：鼠标悬浮或拖动进度条时，在进度条上方显示所指时间的 320×180 单帧缩略图与时间戳；40 毫秒防抖、32 帧 FIFO 缓存、文件变更自动失效，单纯悬浮不改变播放位置。
 - **音轨、字幕与截图**：内嵌音轨/字幕轨道切换、加载外挂字幕（`.srt` / `.ass` / `.ssa` / `.vtt` / `.sub`）、保存带字幕的 PNG 视频截图。
 - **播放队列与持久化**：上一部/下一部、播完自动切换、循环队列；宽度不足 1050 点时侧边队列自动隐藏；播放进度每 5 秒及关窗时通过同目录临时文件 + `fsync` + 原子替换写入 `library.json`，损坏的 JSON 会保留原文件并显式报错，绝不静默覆盖。
@@ -40,45 +40,45 @@ sudo apt install libgtk-4-dev libmpv2
 ```sh
 sudo tee -a /etc/pacman.conf >/dev/null <<'EOF'
 
-[gobox]
+[vetra]
 SigLevel = Optional TrustAll
-Server = https://cuartpyaw.github.io/GoBox/$arch
+Server = https://cuartpyaw.github.io/Vetra/$arch
 EOF
 
-sudo pacman -Sy gobox
+sudo pacman -Sy vetra
 ```
 
 ### 方式二：从 GitHub Releases 直接安装 `.pkg.tar.zst`
 
-从 [Releases](https://github.com/CuartPyaw/GoBox/releases) 下载对应版本的 `gobox-<version>-1-x86_64.pkg.tar.zst` 与 `SHA256SUMS`：
+从 [Releases](https://github.com/CuartPyaw/Vetra/releases) 下载对应版本的 `vetra-<version>-1-x86_64.pkg.tar.zst` 与 `SHA256SUMS`：
 
 ```sh
 sha256sum -c SHA256SUMS
-sudo pacman -U gobox-*-x86_64.pkg.tar.zst
+sudo pacman -U vetra-*-x86_64.pkg.tar.zst
 ```
 
 卸载系统包：
 
 ```sh
-sudo pacman -Rns gobox
+sudo pacman -Rns vetra
 ```
 
 ### 方式三：从源码用户级安装（无需 `sudo`）
 
-二进制安装到 `~/.local/bin/gobox`，图标和桌面入口进入 `~/.local/share`，Omarchy 启动器（`Super + Space`）和系统“打开方式”会自动识别（若随后改用 `pacman` 安装，建议先执行 `make uninstall` 避免用户级桌面入口覆盖系统包）：
+二进制安装到 `~/.local/bin/vetra`，图标和桌面入口进入 `~/.local/share`，Omarchy 启动器（`Super + Space`）和系统“打开方式”会自动识别（若随后改用 `pacman` 安装，建议先执行 `make uninstall` 避免用户级桌面入口覆盖系统包）：
 
 ```sh
 make install
 ```
 
-之后可直接从启动器打开 GoBox，或在终端使用：
+之后可直接从启动器打开 Vetra，或在终端使用：
 
 ```sh
-gobox
-gobox --version
-gobox "电影.mkv"
-gobox ~/Videos
-gobox --data-dir /path/to/state
+vetra
+vetra --version
+vetra "电影.mkv"
+vetra ~/Videos
+vetra --data-dir /path/to/state
 ```
 
 卸载用户级安装：
@@ -98,16 +98,16 @@ make uninstall
 GitHub Actions 自动发布流程：
 
 1. 同步更新 `Cargo.toml`、`nsh.json` 与 `packaging/arch/PKGBUILD` 中的版本号并提交。
-2. 推送与版本号一致的标签（如 `git tag v0.2.0 && git push origin v0.2.0`）。
+2. 推送与版本号一致的标签（如 `git tag v0.3.0 && git push origin v0.3.0`）。
 3. Workflow 会在 Arch Linux 容器内自动完成版本校验、`clippy`、`cargo test`、`makepkg` 打包、纯净容器 `pacman -U` 实装验包、发布 GitHub Release；正式版（不含 `-` 预发布后缀）会自动更新 GitHub Pages pacman 软件源（首次发布前需在仓库 **Settings → Pages** 将 Source 设为 **GitHub Actions**）。
 
 ## 开发与运行
 
 ```sh
 make build
-./build/gobox
-./build/gobox "/path/to/电影.mkv"
-./build/gobox "/path/to/video-folder"
+./build/vetra
+./build/vetra "/path/to/电影.mkv"
+./build/vetra "/path/to/video-folder"
 ```
 
 也可直接通过 Cargo 或 NSH 运行与打包：
@@ -117,7 +117,7 @@ cargo run --release
 nsh package --target linux
 ```
 
-默认状态目录为 `$XDG_DATA_HOME/gobox`（未设置时为 `~/.local/share/gobox`），与历史版本的 `library.json` 和 `thumbnails/*.jpg` 完全兼容：
+默认状态目录为 `$XDG_DATA_HOME/vetra`（未设置时为 `~/.local/share/vetra`）；若首次启动时检测到旧版 `$XDG_DATA_HOME/gobox` 目录且尚未创建新状态目录，会自动平滑迁移 `library.json` 与 `thumbnails/*.jpg`：
 
 ```text
 library.json          视频索引、收藏、音量、播放进度
@@ -155,7 +155,7 @@ src/lib.rs                  nsh-omarchy 响应式界面（标题栏、侧边栏�
 src/state.rs                应用控制器、缩略图缓存调度、进度悬浮预览 32 帧缓存与防抖
 src/icons.rs                跟随主题色的媒体控制 SVG 图标与方形按钮
 src/player_bridge.rs        非阻塞主播放线程桥接与帧发布
-src/platform_linux.rs       GTK 4 gobox.video 原生纹理组件与离屏截图钩子
+src/platform_linux.rs       GTK 4 vetra.video 原生纹理组件与离屏截图钩子
 src/mpv.rs                  libmpv.so.2 动态加载、主播放器与抢占式后台取帧解码器
 src/library.rs              本地视频扫描（防符号链接环）与 library.json 原子持久化
 tests/ui_tests.rs           基于 nsh-testing 的无头界面交互集成测试

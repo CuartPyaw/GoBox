@@ -5,7 +5,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 DEMO_ROOT="$ROOT/build/demo"
 DEMO_MEDIA_DIR="$DEMO_ROOT/media"
 DEMO_DATA_DIR="$DEMO_ROOT/data"
-BIN="$ROOT/build/gobox"
+BIN="$ROOT/build/vetra"
 
 NO_BUILD=0
 REGEN=0
@@ -17,10 +17,10 @@ usage() {
     cat <<'EOF'
 Usage: ./scripts/demo.sh [OPTIONS] [VIDEO_OR_FOLDER...]
 
-自动构建 GoBox Release 二进制，准备隔离的 Demo 环境与示例媒体并启动。
+自动构建 Vetra Release 二进制，准备隔离的 Demo 环境与示例媒体并启动。
 
 Options:
-  --no-build      已有 build/gobox 时跳过构建
+  --no-build      已有 build/vetra 时跳过构建
   --regen         重新生成示例视频与字幕素材
   --clean         启动前清空隔离的 Demo 状态目录 (build/demo/data)
   --prepare-only  仅执行构建和示例素材准备，不启动桌面窗口
@@ -84,7 +84,7 @@ if [[ "$CLEAN" -eq 1 ]]; then
 fi
 
 if [[ "$NO_BUILD" -eq 0 || ! -x "$BIN" ]]; then
-    echo "构建 GoBox Release 二进制..."
+    echo "构建 Vetra Release 二进制..."
     make -C "$ROOT" build
 fi
 
@@ -123,7 +123,7 @@ generate_demo_media() {
         cat > "$srt1" <<'EOF'
 1
 00:00:00,500 --> 00:00:08,000
-GoBox Demo · 拖动或悬浮进度条可立即预览画面
+Vetra Demo · 拖动或悬浮进度条可立即预览画面
 
 2
 00:00:08,500 --> 00:00:25,000
@@ -169,5 +169,5 @@ if [[ "$PREPARE_ONLY" -eq 1 ]]; then
     exit 0
 fi
 
-echo "启动 GoBox Demo (状态目录: $DEMO_DATA_DIR)..."
+echo "启动 Vetra Demo (状态目录: $DEMO_DATA_DIR)..."
 exec "$BIN" --data-dir "$DEMO_DATA_DIR" "${LAUNCH_ARGS[@]}"

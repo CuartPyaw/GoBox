@@ -1,6 +1,6 @@
 [package]
-name = "gobox"
-version = "0.2.0"
+name = "vetra"
+version = "0.3.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Local video player for Omarchy built with NSH, nsh-omarchy, and libmpv"
@@ -9,11 +9,11 @@ publish = false
 [workspace]
 
 [lib]
-name = "gobox"
+name = "vetra"
 path = "src/lib.rs"
 
 [[bin]]
-name = "gobox"
+name = "vetra"
 path = "src/main.rs"
 
 [dependencies]

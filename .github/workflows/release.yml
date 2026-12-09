@@ -92,7 +92,7 @@ jobs:
             arch-x86_64-ci-
 
       - name: Validate desktop entry
-        run: desktop-file-validate resources/gobox.desktop
+        run: desktop-file-validate resources/vetra.desktop
 
       - name: Run Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
@@ -104,8 +104,8 @@ jobs:
         id: pkg
         run: |
           id -u builder >/dev/null 2>&1 || useradd -m builder
-          mkdir -p "$CARGO_HOME" /tmp/gobox-dist dist
-          chown -R builder:builder "$CARGO_HOME" /tmp/gobox-dist
+          mkdir -p "$CARGO_HOME" /tmp/vetra-dist dist
+          chown -R builder:builder "$CARGO_HOME" /tmp/vetra-dist
 
           PKGREL="${{ inputs.pkgrel || '1' }}"
           runuser -u builder -- env \
@@ -115,18 +115,18 @@ jobs:
               --version "${{ steps.meta.outputs.src_version }}" \
               --pkgrel "$PKGREL" \
               --nocheck \
-              --out-dir /tmp/gobox-dist
+              --out-dir /tmp/vetra-dist
 
-          mv /tmp/gobox-dist/* dist/
-          PKG_FILE="$(basename dist/gobox-*.pkg.tar.zst)"
+          mv /tmp/vetra-dist/* dist/
+          PKG_FILE="$(basename dist/vetra-*.pkg.tar.zst)"
           echo "pkg_file=${PKG_FILE}" >> "$GITHUB_OUTPUT"
 
       - name: Upload Arch package artifact
         uses: actions/upload-artifact@v4
         with:
-          name: gobox-arch-package
+          name: vetra-arch-package
           path: |
-            dist/gobox-*.pkg.tar.zst
+            dist/vetra-*.pkg.tar.zst
             dist/SHA256SUMS
           if-no-files-found: error
 
@@ -142,7 +142,7 @@ jobs:
       - name: Download Arch package artifact
         uses: actions/download-artifact@v4
         with:
-          name: gobox-arch-package
+          name: vetra-arch-package
           path: dist
 
       - name: Verify SHA256SUMS
@@ -153,22 +153,22 @@ jobs:
       - name: Install package via pacman -U and smoke-test
         run: |
           pacman -Syu --noconfirm --needed desktop-file-utils
-          pacman -U --noconfirm dist/gobox-*.pkg.tar.zst
+          pacman -U --noconfirm dist/vetra-*.pkg.tar.zst
 
-          EXPECTED="gobox ${{ needs.build-and-package.outputs.src_version }}"
-          ACTUAL="$(gobox --version)"
-          echo "gobox --version => ${ACTUAL}"
+          EXPECTED="vetra ${{ needs.build-and-package.outputs.src_version }}"
+          ACTUAL="$(vetra --version)"
+          echo "vetra --version => ${ACTUAL}"
           test "$ACTUAL" = "$EXPECTED"
 
-          gobox --help >/dev/null
-          desktop-file-validate /usr/share/applications/gobox.desktop
+          vetra --help >/dev/null
+          desktop-file-validate /usr/share/applications/vetra.desktop
 
-          test -f /usr/share/icons/hicolor/scalable/apps/gobox.svg
-          test -f /usr/share/icons/hicolor/512x512/apps/gobox.png
-          test -f /usr/share/licenses/gobox/LICENSE
+          test -f /usr/share/icons/hicolor/scalable/apps/vetra.svg
+          test -f /usr/share/icons/hicolor/512x512/apps/vetra.png
+          test -f /usr/share/licenses/vetra/LICENSE
 
-          if ldd /usr/bin/gobox | grep -q "not found"; then
-            ldd /usr/bin/gobox
+          if ldd /usr/bin/vetra | grep -q "not found"; then
+            ldd /usr/bin/vetra
             echo "错误: 存在未解析的动态库依赖" >&2
             exit 1
           fi
@@ -185,7 +185,7 @@ jobs:
       - name: Download Arch package artifact
         uses: actions/download-artifact@v4
         with:
-          name: gobox-arch-package
+          name: vetra-arch-package
           path: dist
 
       - name: Create or update GitHub Release
@@ -204,7 +204,7 @@ jobs:
           else
             gh release create "$TAG" dist/* \
               --repo "${{ github.repository }}" \
-              --title "GoBox ${TAG}" \
+              --title "Vetra ${TAG}" \
               --generate-notes \
               --verify-tag \
               "${PRERELEASE_FLAG[@]}"
@@ -232,7 +232,7 @@ jobs:
       - name: Download Arch package artifact
         uses: actions/download-artifact@v4
         with:
-          name: gobox-arch-package
+          name: vetra-arch-package
           path: dist
 
       - name: Build GitHub Pages pacman repository

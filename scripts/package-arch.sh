@@ -93,10 +93,10 @@ else
     PKGVER="$SRCVER"
 fi
 
-STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gobox-arch-pkg.XXXXXX")"
+STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/vetra-arch-pkg.XXXXXX")"
 trap 'rm -rf "$STAGE_DIR"' EXIT
 
-TARBALL="$STAGE_DIR/gobox-${PKGVER}.tar.gz"
+TARBALL="$STAGE_DIR/vetra-${PKGVER}.tar.gz"
 echo "准备源码归档 (srcver=$SRCVER, pkgver=$PKGVER, pkgrel=$PKGREL)..."
 tar -C "$ROOT" \
     --exclude='.git' \
@@ -104,7 +104,7 @@ tar -C "$ROOT" \
     --exclude='./build' \
     --exclude='./dist' \
     --exclude='./.nsh' \
-    --transform="s,^\.,GoBox-${SRCVER}," \
+    --transform="s,^\.,Vetra-${SRCVER}," \
     -czf "$TARBALL" \
     .
 
@@ -138,14 +138,14 @@ echo "运行 makepkg ${MAKEPKG_ARGS[*]}..."
     makepkg "${MAKEPKG_ARGS[@]}"
 )
 
-PKG_FILES=("$STAGE_DIR"/gobox-*.pkg.tar.zst)
+PKG_FILES=("$STAGE_DIR"/vetra-*.pkg.tar.zst)
 if [[ ${#PKG_FILES[@]} -ne 1 || ! -f "${PKG_FILES[0]}" ]]; then
     echo "错误: 未找到预期的唯一 .pkg.tar.zst 产物: ${PKG_FILES[*]}" >&2
     exit 1
 fi
 
 mkdir -p "$OUT_DIR"
-rm -f "$OUT_DIR"/gobox-*.pkg.tar.zst "$OUT_DIR/SHA256SUMS"
+rm -f "$OUT_DIR"/vetra-*.pkg.tar.zst "$OUT_DIR/SHA256SUMS"
 PKG_BASENAME="$(basename "${PKG_FILES[0]}")"
 cp "${PKG_FILES[0]}" "$OUT_DIR/$PKG_BASENAME"
 (

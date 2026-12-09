@@ -1,21 +1,23 @@
-# Maintainer: CuartPyaw <https://github.com/CuartPyaw/GoBox>
+# Maintainer: CuartPyaw <https://github.com/CuartPyaw/Vetra>
 
-pkgname=gobox
-pkgver=0.2.0
+pkgname=vetra
+pkgver=0.3.0
 _srcver="${pkgver}"
 pkgrel=1
 pkgdesc="Local video player for Omarchy built with NSH, nsh-omarchy, and libmpv"
 arch=('x86_64')
-url="https://github.com/CuartPyaw/GoBox"
+url="https://github.com/CuartPyaw/Vetra"
 license=('GPL-3.0-or-later')
 depends=('gtk4' 'mpv' 'hicolor-icon-theme')
 makedepends=('rust' 'cargo' 'pkgconf')
 checkdepends=('ffmpeg')
+conflicts=('gobox')
+replaces=('gobox')
 options=('!lto' '!debug')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${_srcver}.tar.gz")
 sha256sums=('SKIP')
 
-_srcdir="GoBox-${_srcver}"
+_srcdir="Vetra-${_srcver}"
 
 prepare() {
     cd "$_srcdir"
@@ -39,9 +41,9 @@ check() {
 
 package() {
     cd "$_srcdir"
-    install -Dm755 "target/release/gobox" "$pkgdir/usr/bin/gobox"
-    install -Dm644 "resources/gobox.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/gobox.svg"
-    install -Dm644 "resources/gobox.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/gobox.png"
-    install -Dm644 "resources/gobox.desktop" "$pkgdir/usr/share/applications/gobox.desktop"
+    install -Dm755 "target/release/vetra" "$pkgdir/usr/bin/vetra"
+    install -Dm644 "resources/vetra.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/vetra.svg"
+    install -Dm644 "resources/vetra.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/vetra.png"
+    install -Dm644 "resources/vetra.desktop" "$pkgdir/usr/share/applications/vetra.desktop"
     install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

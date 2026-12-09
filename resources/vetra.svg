@@ -1,0 +1,461 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Continuous-curvature Apple squircle clip (x,y in 20..492) -->
+    <clipPath id="tile-clip">
+      <path d="M 156 20 L 356 20 C 438 20 492 74 492 156 L 492 356 C 492 438 438 492 356 492 L 156 492 C 74 492 20 438 20 356 L 20 156 C 20 74 74 20 156 20 Z"/>
+    </clipPath>
+
+    <!-- Sculpted continuous V-shaped liquid glass sheet silhouette -->
+    <clipPath id="v-clip">
+      <path d="M 116 122
+               L 164 122
+               C 182 122, 194 132, 202 148
+               L 250 248
+               C 253 255, 259 255, 262 248
+               L 310 148
+               C 318 132, 330 122, 348 122
+               L 396 122
+               C 414 122, 424 138, 415 156
+               L 292 394
+               C 281 415, 270 422, 256 422
+               C 242 422, 231 415, 220 394
+               L 97 156
+               C 88 138, 98 122, 116 122 Z"/>
+    </clipPath>
+
+    <!-- Exact geometric Front (Right) Glass Wing: right inner edge (310,148)->(262,248)
+         continues smoothly along the true fold tangent to left outer edge (205.4,365.8) -->
+    <clipPath id="v-front-clip">
+      <path d="M 205.4 365.8
+               L 262 248
+               L 310 148
+               C 318 132, 330 122, 348 122
+               L 396 122
+               C 414 122, 424 138, 415 156
+               L 292 394
+               C 281 415, 270 422, 256 422
+               C 242 422, 231 415, 220 394
+               Z"/>
+    </clipPath>
+
+    <!-- Exact geometric Back (Left) Glass Wing -->
+    <clipPath id="v-back-clip">
+      <path d="M 116 122
+               L 164 122
+               C 182 122, 194 132, 202 148
+               L 250 248
+               C 253 255, 259 255, 262 248
+               L 205.4 365.8
+               L 97 156
+               C 88 138, 98 122, 116 122 Z"/>
+    </clipPath>
+
+    <!-- Tile substrate: deep cinema midnight obsidian -->
+    <linearGradient id="tile-bg" x1="56" y1="20" x2="456" y2="492" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f1b31"/>
+      <stop offset="44%" stop-color="#070d1b"/>
+      <stop offset="100%" stop-color="#03060d"/>
+    </linearGradient>
+
+    <!-- Top-left cool cinema studio wash -->
+    <radialGradient id="tile-light-tl" cx="106" cy="88" r="350" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5ac8fa" stop-opacity="0.20"/>
+      <stop offset="45%" stop-color="#0a84ff" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#070a12" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Bottom-right deep sapphire ambient bounce -->
+    <radialGradient id="tile-light-br" cx="392" cy="432" r="290" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0a66e6" stop-opacity="0.24"/>
+      <stop offset="55%" stop-color="#08327a" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#03060d" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Incident cinema light beam crossing behind the glass sheet (left-top -> right-bottom) -->
+    <linearGradient id="bg-beam" x1="20" y1="158" x2="492" y2="394" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7dd3fc" stop-opacity="0"/>
+      <stop offset="22%" stop-color="#5ac8fa" stop-opacity="0.16"/>
+      <stop offset="48%" stop-color="#2e9bff" stop-opacity="0.20"/>
+      <stop offset="76%" stop-color="#38bdf8" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#0a66e6" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Refracted light caustic pool cast onto the dark floor beneath the V prism -->
+    <radialGradient id="floor-caustic-wide" cx="274" cy="414" r="158" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#98f0ff" stop-opacity="0.52"/>
+      <stop offset="32%" stop-color="#2e9bff" stop-opacity="0.28"/>
+      <stop offset="68%" stop-color="#0a66e6" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#03060d" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Dispersed refracted light fan emerging from the V prism to bottom-right -->
+    <linearGradient id="floor-caustic-ray" x1="244" y1="398" x2="442" y2="466" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e8fcff" stop-opacity="0.66"/>
+      <stop offset="28%" stop-color="#5ac8fa" stop-opacity="0.34"/>
+      <stop offset="68%" stop-color="#0a84ff" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#0a66e6" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Back (Left) Wing: lucid dark translucent sapphire glass -->
+    <linearGradient id="back-glass-fill" x1="100" y1="122" x2="256" y2="372" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7fe4ff" stop-opacity="0.38"/>
+      <stop offset="28%" stop-color="#2690ff" stop-opacity="0.26"/>
+      <stop offset="68%" stop-color="#0b54cc" stop-opacity="0.36"/>
+      <stop offset="100%" stop-color="#06286e" stop-opacity="0.52"/>
+    </linearGradient>
+
+    <!-- Snell-refracted light shaft bent & intensified inside the left wing -->
+    <linearGradient id="left-refraction" x1="98" y1="148" x2="238" y2="328" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f2fcff" stop-opacity="0.58"/>
+      <stop offset="34%" stop-color="#6ce2ff" stop-opacity="0.36"/>
+      <stop offset="72%" stop-color="#2490ff" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#0a66e6" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Curved liquid refraction wave inside left wing -->
+    <linearGradient id="left-liquid-ripple" x1="114" y1="210" x2="226" y2="278" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#96eeff" stop-opacity="0"/>
+      <stop offset="45%" stop-color="#b8f4ff" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#5ac8fa" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Left outer glass thickness bevel wall -->
+    <linearGradient id="left-bevel-wall" x1="94" y1="138" x2="216" y2="374" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#eefcff" stop-opacity="0.62"/>
+      <stop offset="40%" stop-color="#5ac8fa" stop-opacity="0.38"/>
+      <stop offset="82%" stop-color="#0a84ff" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#7ee8ff" stop-opacity="0.48"/>
+    </linearGradient>
+
+    <!-- Cast occlusion shadow from overlapping front wing onto back wing -->
+    <linearGradient id="fold-cast-shadow" x1="190" y1="296" x2="274" y2="338" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#020714" stop-opacity="0"/>
+      <stop offset="56%" stop-color="#020817" stop-opacity="0.74"/>
+      <stop offset="100%" stop-color="#020817" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Front (Right) Wing: luminous clear liquid crystal glass -->
+    <linearGradient id="front-glass-fill" x1="408" y1="122" x2="224" y2="418" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#eafbff" stop-opacity="0.50"/>
+      <stop offset="22%" stop-color="#72deff" stop-opacity="0.34"/>
+      <stop offset="52%" stop-color="#2492ff" stop-opacity="0.30"/>
+      <stop offset="82%" stop-color="#0c64df" stop-opacity="0.46"/>
+      <stop offset="100%" stop-color="#52ceff" stop-opacity="0.62"/>
+    </linearGradient>
+
+    <!-- Curved studio softbox specular reflection sweeping across front convex dome -->
+    <linearGradient id="front-surface-sheen" x1="406" y1="128" x2="254" y2="394" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.78"/>
+      <stop offset="20%" stop-color="#dcf7ff" stop-opacity="0.44"/>
+      <stop offset="52%" stop-color="#5ac8fa" stop-opacity="0.14"/>
+      <stop offset="82%" stop-color="#a2f0ff" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.56"/>
+    </linearGradient>
+
+    <!-- Snell-refracted diagonal light ribbon crossing through the right wing -->
+    <linearGradient id="right-refract-wave" x1="234" y1="312" x2="352" y2="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7ceeff" stop-opacity="0"/>
+      <stop offset="42%" stop-color="#c6f6ff" stop-opacity="0.32"/>
+      <stop offset="76%" stop-color="#5ac8fa" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#0a84ff" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Thick crystal bevel wall along the right outer edge -->
+    <linearGradient id="right-bevel-wall" x1="416" y1="142" x2="262" y2="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.82"/>
+      <stop offset="28%" stop-color="#9beeff" stop-opacity="0.54"/>
+      <stop offset="68%" stop-color="#2e9bff" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#e0faff" stop-opacity="0.82"/>
+    </linearGradient>
+
+    <!-- Optical prism dispersion filament along the internal fold ridge (ice-aqua -> cyan -> white) -->
+    <linearGradient id="prism-fold-ribbon" x1="206" y1="366" x2="328" y2="142" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5ef2e2" stop-opacity="0.58"/>
+      <stop offset="18%" stop-color="#6ef4e8" stop-opacity="0.80"/>
+      <stop offset="48%" stop-color="#8aefff" stop-opacity="0.62"/>
+      <stop offset="78%" stop-color="#ffffff" stop-opacity="0.68"/>
+      <stop offset="100%" stop-color="#7dd3fc" stop-opacity="0.12"/>
+    </linearGradient>
+
+    <!-- Smoothly fading crease edge line (zero hard stop at both endpoints) -->
+    <linearGradient id="fold-crease-stroke" x1="205.4" y1="365.8" x2="310" y2="148" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#a8f7ff" stop-opacity="0"/>
+      <stop offset="10%" stop-color="#d8fbff" stop-opacity="0.88"/>
+      <stop offset="52%" stop-color="#ffffff" stop-opacity="0.90"/>
+      <stop offset="88%" stop-color="#b8f0ff" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#7dd3fc" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Sharp concentrated crescent caustic inside the liquid V apex -->
+    <linearGradient id="apex-caustic-crescent" x1="220" y1="392" x2="298" y2="392" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5eead4" stop-opacity="0.30"/>
+      <stop offset="32%" stop-color="#b8f4ff" stop-opacity="0.90"/>
+      <stop offset="66%" stop-color="#ffffff" stop-opacity="0.98"/>
+      <stop offset="100%" stop-color="#5ac8fa" stop-opacity="0.36"/>
+    </linearGradient>
+
+    <!-- Fresnel outer perimeter glass rim -->
+    <linearGradient id="v-fresnel-rim" x1="104" y1="120" x2="408" y2="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f2fbff" stop-opacity="0.90"/>
+      <stop offset="22%" stop-color="#7dd3fc" stop-opacity="0.48"/>
+      <stop offset="48%" stop-color="#ccf4ff" stop-opacity="0.78"/>
+      <stop offset="74%" stop-color="#38bdf8" stop-opacity="0.46"/>
+      <stop offset="100%" stop-color="#eafcff" stop-opacity="0.92"/>
+    </linearGradient>
+
+    <!-- Smoothly faded right outer grazing specular rim -->
+    <linearGradient id="right-crest-rim" x1="396" y1="122" x2="288" y2="398" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="30%" stop-color="#c2f4ff" stop-opacity="0.68"/>
+      <stop offset="75%" stop-color="#38bdf8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#7dd3fc" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Continuous bottom-apex liquid meniscus rim (fades cleanly at both ends -> zero step!) -->
+    <linearGradient id="apex-rim-arc" x1="216" y1="404" x2="296" y2="404" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7dd3fc" stop-opacity="0"/>
+      <stop offset="30%" stop-color="#c2f5ff" stop-opacity="0.82"/>
+      <stop offset="52%" stop-color="#ffffff" stop-opacity="0.98"/>
+      <stop offset="75%" stop-color="#b8f2ff" stop-opacity="0.76"/>
+      <stop offset="100%" stop-color="#7dd3fc" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Smoothly faded top-left shoulder grazing rim -->
+    <linearGradient id="left-crest-rim" x1="96" y1="122" x2="212" y2="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.90"/>
+      <stop offset="48%" stop-color="#9beeff" stop-opacity="0.54"/>
+      <stop offset="100%" stop-color="#5ac8fa" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Inner V-valley continuous liquid meniscus highlight (fades cleanly at both ends) -->
+    <linearGradient id="valley-rim" x1="256" y1="196" x2="256" y2="258" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e4f9ff" stop-opacity="0"/>
+      <stop offset="55%" stop-color="#d8f7ff" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.94"/>
+    </linearGradient>
+
+    <!-- Outer squircle Liquid Glass bezel -->
+    <linearGradient id="tile-rim" x1="70" y1="21" x2="442" y2="491" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#eef9ff" stop-opacity="0.42"/>
+      <stop offset="22%" stop-color="#7dd3fc" stop-opacity="0.20"/>
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.06"/>
+      <stop offset="80%" stop-color="#38bdf8" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#9beeff" stop-opacity="0.28"/>
+    </linearGradient>
+
+    <filter id="blur-xl" x="-35%" y="-35%" width="170%" height="170%">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+    <filter id="blur-md" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="8"/>
+    </filter>
+    <filter id="blur-sm" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="3.2"/>
+    </filter>
+    <filter id="blur-xs" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="1.4"/>
+    </filter>
+  </defs>
+
+  <!-- 1. Dark Cinema Obsidian Liquid Glass Tile -->
+  <g clip-path="url(#tile-clip)">
+    <rect x="20" y="20" width="472" height="472" fill="url(#tile-bg)"/>
+    <rect x="20" y="20" width="472" height="472" fill="url(#tile-light-tl)"/>
+    <rect x="20" y="20" width="472" height="472" fill="url(#tile-light-br)"/>
+
+    <!-- Incident cinema light beam crossing behind the V glass sheet -->
+    <path d="M 10 174 L 502 332 L 502 428 L 10 258 Z" fill="url(#bg-beam)" filter="url(#blur-xl)"/>
+
+    <!-- Subtle top glass dome reflection -->
+    <ellipse cx="256" cy="48" rx="212" ry="54" fill="#d8f3ff" fill-opacity="0.06" filter="url(#blur-xl)"/>
+
+    <!-- 2. Grounding Drop Shadow + Refracted Caustic Projection on Obsidian Floor -->
+    <path d="M 122 140
+             L 170 140
+             C 188 140, 200 150, 208 166
+             L 256 266
+             C 259 273, 265 273, 268 266
+             L 316 166
+             C 324 150, 336 140, 354 140
+             L 402 140
+             C 420 140, 430 156, 421 174
+             L 298 412
+             C 287 433, 276 440, 262 440
+             C 248 440, 237 433, 226 412
+             L 103 174
+             C 94 156, 104 140, 122 140 Z"
+          fill="#01040a" fill-opacity="0.80" filter="url(#blur-xl)"/>
+
+    <!-- Refracted caustic light cast onto the obsidian floor below the V prism -->
+    <ellipse cx="274" cy="414" rx="142" ry="58" fill="url(#floor-caustic-wide)" filter="url(#blur-xl)"/>
+    <!-- Dispersed refracted light fan emerging from the prism bend toward bottom-right -->
+    <path d="M 244 396 C 288 410, 352 428, 434 452 C 378 462, 306 448, 248 426 Z"
+          fill="url(#floor-caustic-ray)" filter="url(#blur-md)"/>
+    <!-- Crisp optical caustic filament hugged directly beneath the apex -->
+    <path d="M 224 419 C 252 438, 288 436, 318 412 C 290 427, 256 430, 224 419 Z"
+          fill="#c4f6ff" fill-opacity="0.62" filter="url(#blur-sm)"/>
+
+    <!-- 3. The V-Shaped Liquid Glass Sheet -->
+    <g clip-path="url(#v-clip)">
+      <!-- 3A. Back (Left) Optical Plane -->
+      <g clip-path="url(#v-back-clip)">
+        <!-- Lucid translucent sapphire crystal body -->
+        <rect x="84" y="114" width="200" height="270" fill="url(#back-glass-fill)"/>
+
+        <!-- Snell-refracted light shaft visibly bent & intensified inside left wing -->
+        <path d="M 94 152 C 138 162, 184 204, 238 308 L 208 364 C 162 276, 126 212, 92 178 Z"
+              fill="url(#left-refraction)" filter="url(#blur-sm)"/>
+
+        <!-- Delicate curved liquid refraction ripple across the left translucent pane -->
+        <path d="M 116 216 C 154 206, 192 224, 228 274 C 194 242, 158 228, 122 232 Z"
+              fill="url(#left-liquid-ripple)" filter="url(#blur-sm)"/>
+
+        <!-- Deep clear crystal window strip inside left wing -->
+        <path d="M 122 144 L 156 144 L 234 304 L 214 342 Z"
+              fill="#041230" fill-opacity="0.32" filter="url(#blur-sm)"/>
+
+        <!-- Thick left outer glass bevel wall -->
+        <path d="M 97 156 L 210 374 L 220 364 L 112 152 C 107 142, 111 132, 122 132 L 164 132 L 164 122 L 116 122 C 98 122, 88 138, 97 156 Z"
+              fill="url(#left-bevel-wall)" filter="url(#blur-xs)"/>
+
+        <!-- Top-left flame-polished specular catchlight -->
+        <path d="M 114 129 C 134 126, 158 127, 178 136 C 188 141, 198 156, 212 184 C 194 156, 180 142, 166 137 C 148 132, 130 131, 114 129 Z"
+              fill="#ffffff" fill-opacity="0.68" filter="url(#blur-xs)"/>
+
+        <!-- Soft cast occlusion shadow from overlapping front wing onto back wing -->
+        <path d="M 260 248 L 204 374 L 182 356 L 234 240 Z"
+              fill="url(#fold-cast-shadow)" filter="url(#blur-md)"/>
+      </g>
+
+      <!-- 3B. Front (Right) Overlapping Optical Plane -->
+      <g clip-path="url(#v-front-clip)">
+        <!-- Clear luminous glacier-crystal body -->
+        <rect x="200" y="114" width="232" height="316" fill="url(#front-glass-fill)"/>
+
+        <!-- Deep transparent obsidian-crystal center so the glass looks genuinely clear -->
+        <path d="M 326 154 L 368 154 L 274 342 L 244 334 Z"
+              fill="#061838" fill-opacity="0.28" filter="url(#blur-md)"/>
+
+        <!-- Snell-refracted diagonal light ripple crossing the right crystal facet -->
+        <path d="M 232 324 C 276 294, 318 262, 362 224 L 350 256 C 310 292, 272 320, 224 348 Z"
+              fill="url(#right-refract-wave)" filter="url(#blur-sm)"/>
+
+        <!-- Organic curved studio softbox specular reflection sweeping across front convex dome -->
+        <path d="M 358 128
+                 C 378 126, 398 128, 405 138
+                 C 410 146, 407 158, 398 176
+                 C 368 234, 332 302, 286 382
+                 C 276 400, 266 408, 254 408
+                 C 278 352, 324 252, 366 164
+                 C 374 148, 372 135, 358 128 Z"
+              fill="url(#front-surface-sheen)" filter="url(#blur-sm)"/>
+
+        <!-- Optical prism dispersion filament hugging the folded glass crease (aqua -> cyan -> ice-white) -->
+        <path d="M 205.4 365.8
+                 L 262 248
+                 L 310 148
+                 C 317 134, 326 126, 338 123
+                 L 346 125
+                 C 332 134, 324 146, 316 164
+                 L 270 262
+                 L 216 376 Z"
+              fill="url(#prism-fold-ribbon)" filter="url(#blur-xs)"/>
+
+        <!-- Thick crystal bevel wall along the right outer edge (total internal reflection) -->
+        <path d="M 415 156
+                 L 292 394
+                 C 281 415, 270 422, 256 422
+                 C 242 422, 231 415, 220 394
+                 L 205.4 365.8
+                 L 215 360
+                 L 230 388
+                 C 239 404, 247 409, 256 409
+                 C 265 409, 274 403, 282 387
+                 L 402 154
+                 C 408 142, 403 132, 392 132
+                 L 354 132
+                 L 354 122
+                 L 396 122
+                 C 414 122, 424 138, 415 156 Z"
+              fill="url(#right-bevel-wall)" filter="url(#blur-xs)"/>
+
+        <!-- Sharp concentrated crescent caustic inside the liquid V apex bend -->
+        <path d="M 224 388
+                 C 238 408, 250 414, 260 412
+                 C 272 410, 282 398, 294 374
+                 C 278 394, 266 400, 254 400
+                 C 242 400, 232 394, 224 388 Z"
+              fill="url(#apex-caustic-crescent)" filter="url(#blur-xs)"/>
+
+        <!-- Soft internal caustic bloom inside the apex glass thickness -->
+        <ellipse cx="260" cy="378" rx="46" ry="26" transform="rotate(-24 260 378)"
+                 fill="#7ee8ff" fill-opacity="0.34" filter="url(#blur-md)"/>
+      </g>
+
+      <!-- Smoothly fading optical crease highlight separating front & back planes -->
+      <path d="M 205.4 365.8 L 262 248 L 310 148"
+            fill="none" stroke="url(#fold-crease-stroke)" stroke-width="2.2" stroke-linecap="round"/>
+
+      <!-- Silky organic shoulder catchlight on upper-right liquid curve -->
+      <path d="M 366 129 C 384 128, 398 131, 404 140 C 408 148, 405 158, 394 178 C 398 162, 398 148, 392 140 C 386 133, 376 130, 366 129 Z"
+            fill="#ffffff" fill-opacity="0.82" filter="url(#blur-xs)"/>
+    </g>
+
+    <!-- 4. Exact-Match Fresnel Specular Perimeter Rim (Zero Discontinuities) -->
+    <!-- Full outer + inner glass perimeter -->
+    <path d="M 116 122
+             L 164 122
+             C 182 122, 194 132, 202 148
+             L 250 248
+             C 253 255, 259 255, 262 248
+             L 310 148
+             C 318 132, 330 122, 348 122
+             L 396 122
+             C 414 122, 424 138, 415 156
+             L 292 394
+             C 281 415, 270 422, 256 422
+             C 242 422, 231 415, 220 394
+             L 97 156
+             C 88 138, 98 122, 116 122 Z"
+          fill="none" stroke="url(#v-fresnel-rim)" stroke-width="2.6" stroke-linejoin="round"/>
+
+    <!-- Smoothly faded right outer grazing specular rim -->
+    <path d="M 332 126
+             C 337 123, 342 122, 348 122
+             L 396 122
+             C 414 122, 424 138, 415 156
+             L 292 394"
+          fill="none" stroke="url(#right-crest-rim)" stroke-width="2.2" stroke-linecap="round"/>
+
+    <!-- Continuous smoothly faded bottom-apex liquid meniscus rim -->
+    <path d="M 220 394
+             C 231 415, 242 422, 256 422
+             C 270 422, 281 415, 292 394"
+          fill="none" stroke="url(#apex-rim-arc)" stroke-width="2.6" stroke-linecap="round"/>
+
+    <!-- Smoothly faded top-left shoulder grazing rim -->
+    <path d="M 98 158
+             L 97 156
+             C 88 138, 98 122, 116 122
+             L 164 122
+             C 182 122, 194 132, 202 148
+             L 220 185"
+          fill="none" stroke="url(#left-crest-rim)" stroke-width="2.2" stroke-linecap="round"/>
+
+    <!-- Smoothly faded inner V-valley liquid meniscus catchlight -->
+    <path d="M 226 198 L 250 248 C 253 255, 259 255, 262 248 L 286 198"
+          fill="none" stroke="url(#valley-rim)" stroke-width="2.4" stroke-linecap="round"/>
+
+    <!-- Pinpoint optical glint on top-right curved chamfer -->
+    <ellipse cx="404" cy="135" rx="12" ry="3.6" transform="rotate(42 404 135)"
+             fill="#ffffff" fill-opacity="0.86" filter="url(#blur-xs)"/>
+
+    <!-- Pinpoint caustic sparkle along bottom-apex liquid curve -->
+    <ellipse cx="260" cy="416" rx="18" ry="3.2" transform="rotate(-8 260 416)"
+             fill="#eafcff" fill-opacity="0.86" filter="url(#blur-xs)"/>
+  </g>
+
+  <!-- 5. Crisp Inset Liquid Glass Squircle Bezel -->
+  <path d="M 156 21.25 L 356 21.25 C 437.3 21.25 490.75 74.7 490.75 156 L 490.75 356 C 490.75 437.3 437.3 490.75 356 490.75 L 156 490.75 C 74.7 490.75 21.25 437.3 21.25 356 L 21.25 156 C 21.25 74.7 74.7 21.25 156 21.25 Z"
+        fill="none" stroke="url(#tile-rim)" stroke-width="2.5"/>
+</svg>

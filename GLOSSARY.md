@@ -1,6 +1,6 @@
-# GoBox
+# Vetra
 
-GoBox 是本地视频播放器，提供媒体库与播放控制。
+Vetra 是本地视频播放器，提供媒体库与播放控制。
 
 ## Language
 

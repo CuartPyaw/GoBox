@@ -1,7 +1,7 @@
 {
-  "name": "GoBox",
-  "id": "org.omarchy.gobox",
-  "version": "0.2.0",
+  "name": "Vetra",
+  "id": "io.github.cuartpyaw.vetra",
+  "version": "0.3.0",
   "build": 1,
   "rust": ".",
   "root": "App",

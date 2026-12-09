@@ -1,11 +1,11 @@
-//! Headless UI integration tests exercising GoBox's `nsh-omarchy` views,
+//! Headless UI integration tests exercising Vetra's `nsh-omarchy` views,
 //! sidebar navigation, search, favorites persistence, play queue, tracks bar,
 //! and mini player without opening an OS window.
 
 use std::{fs, process::Command, sync::Mutex, time::{Duration, Instant}};
 
 use chrono::Utc;
-use gobox::{
+use vetra::{
     library::{Library, Media},
     player_bridge::{active_bridge, active_preview_bridge},
     state::{LaunchConfig, set_test_config},
@@ -18,16 +18,16 @@ static UI_LOCK: Mutex<()> = Mutex::new(());
 
 fn start_headless(cfg: LaunchConfig) -> Headless {
     set_test_config(Some(cfg));
-    let mut engine_cfg = EngineConfig::new(windowed_root::<gobox::App>());
+    let mut engine_cfg = EngineConfig::new(windowed_root::<vetra::App>());
     engine_cfg.viewport = size(px(1280.0), px(840.0));
     engine_cfg.environment.os = nsh_core::platform::Os::Linux;
     engine_cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
     engine_cfg.ui_sets = vec![
         nsh_base::registry(),
         nsh_omarchy::registry(),
-        gobox::registry(),
+        vetra::registry(),
     ];
-    Headless::start(engine_cfg).expect("start headless GoBox")
+    Headless::start(engine_cfg).expect("start headless Vetra")
 }
 
 #[test]
@@ -979,7 +979,7 @@ fn identical_library_tabs_do_not_jitter_or_remount_video_covers() {
     fs::create_dir_all(&thumbs_dir).expect("thumbs dir");
     let loaded_lib = Library::load(&lib_path).expect("reload lib");
     for item in &loaded_lib.items {
-        let key = gobox::library::thumbnail_key(item);
+        let key = vetra::library::thumbnail_key(item);
         fs::write(thumbs_dir.join(format!("{key}.jpg")), b"\xff\xd8\xff\xd9").expect("dummy jpg");
     }
 

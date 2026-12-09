@@ -1,4 +1,4 @@
-//! GoBox — Local video player with a fixed Apple Dark Liquid Glass interface
+//! Vetra — Local video player with a fixed Apple Dark Liquid Glass interface
 //! built on NSH and `libmpv`.
 
 pub mod icons;
@@ -12,7 +12,7 @@ pub mod ui;
 
 use std::path::Path;
 
-use icons::{MediaGlyph, glyph_button, media_svg, primary_glyph_button};
+use icons::{MediaGlyph, brand_logo_svg, glyph_button, media_svg, primary_glyph_button};
 use library::{Media, clock, thumbnail_key};
 use nsh_core::{
     RevealOptions, ScrollAlignment,
@@ -22,9 +22,9 @@ use nsh_core::{
 };
 use nsh_omarchy::{self as om, IconName, SelectItem, SliderValue, tokens};
 use serde_json::json;
-use state::{GoBoxController, current_config};
+use state::{VetraController, current_config};
 
-#[native_module("gobox/native")]
+#[native_module("vetra/native")]
 fn native(registry: &mut Registry) {
     registry.register::<App>();
 }
@@ -40,7 +40,7 @@ pub fn App() -> impl IntoElement {
     let cfg = current_config();
     app_window()
         .id("main")
-        .title("GoBox")
+        .title("Vetra")
         .default_size(size(px(1240.0), px(820.0)))
         .content(move || build_window_content(cfg.clone()))
 }
@@ -121,11 +121,11 @@ impl LibraryTab {
 }
 
 fn build_window_content(cfg: state::LaunchConfig) -> impl IntoElement {
-    // Lock GoBox permanently to the fixed Apple Dark Liquid Glass palette.
+    // Lock Vetra permanently to the fixed Apple Dark Liquid Glass palette.
     ui::init_liquid_glass_theme();
 
     let win = current_window();
-    let ctrl = GoBoxController::new(cfg, win.clone());
+    let ctrl = VetraController::new(cfg, win.clone());
 
     {
         let ctrl_close = ctrl.clone();
@@ -230,7 +230,7 @@ fn build_window_content(cfg: state::LaunchConfig) -> impl IntoElement {
         .child(ui::toaster())
 }
 
-fn bind_shortcuts(ctrl: &GoBoxController) {
+fn bind_shortcuts(ctrl: &VetraController) {
     let c = ctrl.clone();
     on_key("mod+o", move |_| c.pick_media(false));
 
@@ -281,7 +281,7 @@ fn bind_shortcuts(ctrl: &GoBoxController) {
 
 // ---- TitleBar & Sidebar ---------------------------------------------------
 
-fn build_title_bar(ctrl: GoBoxController) -> impl IntoElement {
+fn build_title_bar(ctrl: VetraController) -> impl IntoElement {
     let ctrl_min = ctrl.clone();
     let ctrl_max = ctrl.clone();
     let ctrl_close = ctrl.clone();
@@ -293,9 +293,9 @@ fn build_title_bar(ctrl: GoBoxController) -> impl IntoElement {
             if let Some(curr) = ctrl.current.get()
                 && let Some(item) = ctrl.items.get().into_iter().find(|m| m.path == curr)
             {
-                return SharedString::from(format!("GoBox — {}", item.title));
+                return SharedString::from(format!("Vetra — {}", item.title));
             }
-            SharedString::from("GoBox")
+            SharedString::from("Vetra")
         })
         .child(view().flex_1())
         .child(
@@ -327,7 +327,7 @@ fn build_title_bar(ctrl: GoBoxController) -> impl IntoElement {
         )
 }
 
-fn build_sidebar(ctrl: GoBoxController) -> impl IntoElement {
+fn build_sidebar(ctrl: VetraController) -> impl IntoElement {
     let ctrl_count = ctrl.clone();
     let page = ctrl.page;
     let current = ctrl.current;
@@ -352,26 +352,16 @@ fn build_sidebar(ctrl: GoBoxController) -> impl IntoElement {
         .py(px(tokens::SPACE_1))
         .child(
             view()
-                .size(px(30.0))
-                .rounded(px(ui::RADIUS_MD))
-                .bg(rgb(0x0a84ff))
-                .bg_linear(deg(145.0))
-                .gradient_from(rgb(0x5ac8fa))
-                .gradient_via(rgb(0x2490ff))
-                .gradient_to(rgb(0x0a66e6))
-                .border(px(tokens::BORDER))
-                .border_color(rgba(0xd8f3ff66))
-                .shadow(ui::glass_primary_pill_shadow())
+                .size(px(34.0))
                 .items_center()
                 .justify_center()
-                .text_color(white())
-                .child(media_svg(MediaGlyph::Play, 14.0)),
+                .child(brand_logo_svg(34.0)),
         )
         .child(
             view()
                 .gap(px(2.0))
                 .child(
-                    text("GoBox")
+                    text("Vetra")
                         .text_size(px(tokens::TEXT_LG))
                         .font_weight(FontWeight::BOLD)
                         .text_color(tokens::bright),
@@ -439,7 +429,7 @@ struct CardMotionCtx {
 }
 
 fn build_library_view(
-    ctrl: GoBoxController,
+    ctrl: VetraController,
     initial_enter_dir: Option<ui::DepthDirection>,
 ) -> impl IntoElement {
     let query_sig = ctrl.query;
@@ -666,7 +656,7 @@ fn build_library_view(
 
 #[allow(clippy::too_many_arguments)]
 fn build_library_tab_content(
-    ctrl: GoBoxController,
+    ctrl: VetraController,
     epoch: u64,
     initial_tab: LibraryTab,
     initial_enter_dir: Option<ui::DepthDirection>,
@@ -823,7 +813,7 @@ fn build_library_tab_content(
     )
 }
 
-fn build_empty_library(ctrl: GoBoxController, tab: LibraryTab) -> impl IntoElement {
+fn build_empty_library(ctrl: VetraController, tab: LibraryTab) -> impl IntoElement {
     let has_query = !ctrl.query.get().is_empty();
     let title = if has_query {
         "没有找到匹配的视频"
@@ -905,7 +895,7 @@ fn build_empty_library(ctrl: GoBoxController, tab: LibraryTab) -> impl IntoEleme
 }
 
 fn build_media_card(
-    ctrl: GoBoxController,
+    ctrl: VetraController,
     item: Media,
     motion_ctx: CardMotionCtx,
 ) -> impl IntoElement {
@@ -1079,7 +1069,7 @@ fn build_media_card(
 
 // ---- Now Playing View -----------------------------------------------------
 
-fn build_player_view(ctrl: GoBoxController) -> impl IntoElement {
+fn build_player_view(ctrl: VetraController) -> impl IntoElement {
     let c_hdr_fs = ctrl.clone();
     let c_hdr = ctrl.clone();
     let c_stage = ctrl.clone();
@@ -1122,7 +1112,7 @@ fn build_player_view(ctrl: GoBoxController) -> impl IntoElement {
                             }
                         })
                         .child(
-                            nsh_core::prelude::native("gobox.video")
+                            nsh_core::prelude::native("vetra.video")
                                 .w_full()
                                 .h_full()
                                 .prop("active", move || json!(c_loaded.current.get().is_some())),
@@ -1163,7 +1153,7 @@ fn build_player_view(ctrl: GoBoxController) -> impl IntoElement {
         .child(build_transport_bar(c_bar))
 }
 
-fn build_player_header(ctrl: GoBoxController) -> impl IntoElement {
+fn build_player_header(ctrl: VetraController) -> impl IntoElement {
     let c_back = ctrl.clone();
     let c_title = ctrl.clone();
     let c_meta = ctrl.clone();
@@ -1237,7 +1227,7 @@ fn build_player_header(ctrl: GoBoxController) -> impl IntoElement {
         ))
 }
 
-fn build_queue_panel(ctrl: GoBoxController, open: Memo<bool>) -> impl IntoElement {
+fn build_queue_panel(ctrl: VetraController, open: Memo<bool>) -> impl IntoElement {
     let c_count = ctrl.clone();
     let c_list = ctrl.clone();
     let c_lib = ctrl;
@@ -1427,7 +1417,7 @@ fn build_queue_panel(ctrl: GoBoxController, open: Memo<bool>) -> impl IntoElemen
         )
 }
 
-fn build_tracks_bar(ctrl: GoBoxController) -> impl IntoElement {
+fn build_tracks_bar(ctrl: VetraController) -> impl IntoElement {
     let c_vis = ctrl.clone();
     let c_audio = ctrl.clone();
     let c_audio_set = ctrl.clone();
@@ -1603,7 +1593,7 @@ fn build_tracks_bar(ctrl: GoBoxController) -> impl IntoElement {
         )
 }
 
-fn build_transport_bar(ctrl: GoBoxController) -> impl IntoElement {
+fn build_transport_bar(ctrl: VetraController) -> impl IntoElement {
     let c_pos_txt = ctrl.clone();
     let c_dur_txt = ctrl.clone();
     let c_seek_val = ctrl.clone();
@@ -1919,7 +1909,7 @@ fn panel_toggle_button(
     )
 }
 
-fn ctrl_clone_for(c: &GoBoxController) -> GoBoxController {
+fn ctrl_clone_for(c: &VetraController) -> VetraController {
     c.clone()
 }
 
@@ -1936,7 +1926,7 @@ fn format_speed_key(speed: f64) -> SharedString {
     "1".into()
 }
 
-fn build_seek_preview_overlay(ctrl: GoBoxController) -> impl IntoElement {
+fn build_seek_preview_overlay(ctrl: VetraController) -> impl IntoElement {
     let c_pos = ctrl.clone();
     let c_lbl = ctrl;
 
@@ -1968,7 +1958,7 @@ fn build_seek_preview_overlay(ctrl: GoBoxController) -> impl IntoElement {
                     .overflow_hidden()
                     .accessible(true)
                     .label("进度预览画面")
-                    .child(nsh_core::prelude::native("gobox.preview").w(px(206.0)).h(px(116.0))),
+                    .child(nsh_core::prelude::native("vetra.preview").w(px(206.0)).h(px(116.0))),
             )
             .child(
                 view().items_center().child(
@@ -1983,7 +1973,7 @@ fn build_seek_preview_overlay(ctrl: GoBoxController) -> impl IntoElement {
 
 // ---- Mini Player & Settings View ------------------------------------------
 
-fn build_mini_player(ctrl: GoBoxController) -> impl IntoElement {
+fn build_mini_player(ctrl: VetraController) -> impl IntoElement {
     let c_icon = ctrl.clone();
     let c_toggle = ctrl.clone();
     let c_title = ctrl.clone();
@@ -2065,7 +2055,7 @@ fn build_mini_player(ctrl: GoBoxController) -> impl IntoElement {
         )
 }
 
-fn build_settings_view(ctrl: GoBoxController) -> impl IntoElement {
+fn build_settings_view(ctrl: VetraController) -> impl IntoElement {
     let data_dir_display = ctrl.data_dir.display().to_string();
 
     let shortcuts: &[(&str, &str)] = &[
@@ -2122,6 +2112,6 @@ fn build_settings_view(ctrl: GoBoxController) -> impl IntoElement {
                             .py(px(2.0)),
                     ),
             )
-            .child(om::caption("GoBox 0.2.0 · 把时间留给好故事。")),
+            .child(om::caption(concat!("Vetra ", env!("CARGO_PKG_VERSION"), " · 把时间留给好故事。"))),
     )
 }

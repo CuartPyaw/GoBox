@@ -1,5 +1,5 @@
-//! Local video discovery and atomic JSON persistence compatible with GoBox's
-//! `$XDG_DATA_HOME/gobox/library.json` schema.
+//! Local video discovery and atomic JSON persistence compatible with Vetra's
+//! `$XDG_DATA_HOME/vetra/library.json` schema.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -329,12 +329,52 @@ pub fn clock(seconds: f64) -> String {
 
 pub fn default_data_dir() -> PathBuf {
     if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(xdg).join("gobox");
+        return PathBuf::from(xdg).join("vetra");
     }
     if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(home).join(".local/share/gobox");
+        return PathBuf::from(home).join(".local/share/vetra");
     }
-    std::env::temp_dir().join("gobox")
+    std::env::temp_dir().join("vetra")
+}
+
+/// Migrates a sibling legacy `gobox` state directory into `target` (`.../vetra`)
+/// when `target` does not yet contain user data.
+///
+/// Returns `Ok(true)` if migration occurred, `Ok(false)` if no migration was needed,
+/// or `Err(...)` if the legacy directory could not be moved (leaving legacy data intact).
+pub fn migrate_legacy_data_dir(target: &Path) -> Result<bool, String> {
+    if target.file_name().and_then(|n| n.to_str()) != Some("vetra") {
+        return Ok(false);
+    }
+    let Some(parent) = target.parent() else {
+        return Ok(false);
+    };
+    let legacy = parent.join("gobox");
+    if !legacy.is_dir() {
+        return Ok(false);
+    }
+
+    if target.exists() {
+        if !target.is_dir() {
+            return Ok(false);
+        }
+        let mut entries = fs::read_dir(target)
+            .map_err(|e| format!("检查状态目录 {} 失败: {e}", target.display()))?;
+        if entries.next().is_some() {
+            return Ok(false);
+        }
+        fs::remove_dir(target)
+            .map_err(|e| format!("清理空状态目录 {} 失败: {e}", target.display()))?;
+    }
+
+    fs::rename(&legacy, target).map_err(|e| {
+        format!(
+            "迁移旧 GoBox 状态目录 {} -> {} 失败: {e}",
+            legacy.display(),
+            target.display()
+        )
+    })?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -418,5 +458,62 @@ mod tests {
         assert_eq!(clock(-5.0), "00:00");
         assert_eq!(clock(65.9), "01:05");
         assert_eq!(clock(3661.0), "1:01:01");
+    }
+
+    #[test]
+    fn migrate_legacy_data_dir_moves_gobox_into_missing_or_empty_vetra() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let legacy = root.path().join("gobox");
+        let target = root.path().join("vetra");
+        fs::create_dir_all(legacy.join("thumbnails")).expect("legacy dir");
+        fs::write(legacy.join("library.json"), r#"{"items":[],"volume":65}"#).expect("legacy lib");
+        fs::write(legacy.join("thumbnails/a.jpg"), b"thumb").expect("legacy thumb");
+
+        assert!(migrate_legacy_data_dir(&target).expect("migrate"));
+        assert!(!legacy.exists(), "legacy dir should be moved");
+        assert_eq!(
+            fs::read_to_string(target.join("library.json")).expect("read migrated"),
+            r#"{"items":[],"volume":65}"#
+        );
+        assert_eq!(
+            fs::read(target.join("thumbnails/a.jpg")).expect("read migrated thumb"),
+            b"thumb"
+        );
+
+        // Empty target directory is also replaced cleanly.
+        let root2 = tempfile::tempdir().expect("tempdir 2");
+        let legacy2 = root2.path().join("gobox");
+        let target2 = root2.path().join("vetra");
+        fs::create_dir_all(&legacy2).expect("legacy2");
+        fs::create_dir_all(&target2).expect("empty target2");
+        fs::write(legacy2.join("library.json"), r#"{"items":[],"volume":70}"#).expect("lib2");
+
+        assert!(migrate_legacy_data_dir(&target2).expect("migrate over empty"));
+        assert!(!legacy2.exists());
+        assert_eq!(
+            fs::read_to_string(target2.join("library.json")).expect("read migrated 2"),
+            r#"{"items":[],"volume":70}"#
+        );
+    }
+
+    #[test]
+    fn migrate_legacy_data_dir_never_overwrites_existing_vetra_or_custom_dir() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let legacy = root.path().join("gobox");
+        let target = root.path().join("vetra");
+        fs::create_dir_all(&legacy).expect("legacy");
+        fs::create_dir_all(&target).expect("target");
+        fs::write(legacy.join("library.json"), r#"{"items":[],"volume":40}"#).expect("legacy lib");
+        fs::write(target.join("library.json"), r#"{"items":[],"volume":90}"#).expect("target lib");
+
+        assert!(!migrate_legacy_data_dir(&target).expect("no-op when populated"));
+        assert!(legacy.exists(), "legacy dir must remain untouched");
+        assert_eq!(
+            fs::read_to_string(target.join("library.json")).expect("read target"),
+            r#"{"items":[],"volume":90}"#
+        );
+
+        let custom = root.path().join("custom-state");
+        assert!(!migrate_legacy_data_dir(&custom).expect("no-op for custom dir"));
     }
 }

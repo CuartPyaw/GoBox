@@ -5,21 +5,21 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 PKG_FILE=""
 SITE_DIR=""
 VERSION=""
-REPO_URL="https://cuartpyaw.github.io/GoBox"
-RELEASE_URL="https://github.com/CuartPyaw/GoBox/releases"
+REPO_URL="https://cuartpyaw.github.io/Vetra"
+RELEASE_URL="https://github.com/CuartPyaw/Vetra/releases"
 
 usage() {
     cat <<'EOF'
 Usage: ./scripts/build-pacman-repo.sh --pkg <FILE.pkg.tar.zst> --out <SITE_DIR> [OPTIONS]
 
 使用 repo-add 生成适用于 GitHub Pages 静态托管的 Omarchy / Arch Linux pacman 仓库目录，
-并将 gobox.db / gobox.files 软链接实体化，同时渲染安装指引页 index.html。
+并将 vetra.db / vetra.files 软链接实体化，同时渲染安装指引页 index.html。
 
 Options:
   --pkg <FILE>          .pkg.tar.zst 软件包路径（必填）
   --out <DIR>           Pages 站点输出目录（必填）
   --version <VER>       显示版本号（默认从软件包文件名推断）
-  --repo-url <URL>      GitHub Pages 根 URL（默认: https://cuartpyaw.github.io/GoBox）
+  --repo-url <URL>      GitHub Pages 根 URL（默认: https://cuartpyaw.github.io/Vetra）
   --release-url <URL>   对应 GitHub Release URL
   -h, --help            显示帮助信息
 EOF
@@ -74,7 +74,7 @@ done
 
 PKG_BASENAME="$(basename "$PKG_FILE")"
 if [[ -z "$VERSION" ]]; then
-    VERSION="${PKG_BASENAME#gobox-}"
+    VERSION="${PKG_BASENAME#vetra-}"
     VERSION="${VERSION%-x86_64.pkg.tar.zst}"
 fi
 
@@ -86,10 +86,10 @@ cp "$PKG_FILE" "$ARCH_DIR/$PKG_BASENAME"
 
 (
     cd "$ARCH_DIR"
-    repo-add gobox.db.tar.gz "$PKG_BASENAME"
+    repo-add vetra.db.tar.gz "$PKG_BASENAME"
 
     # GitHub Pages 静态托管不保证保留符号链接；将 pacman 默认请求的 .db/.files 转为实体文件
-    for base in gobox.db gobox.files; do
+    for base in vetra.db vetra.files; do
         if [[ -L "$base" ]]; then
             rm -f "$base"
         fi

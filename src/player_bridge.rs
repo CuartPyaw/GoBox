@@ -127,7 +127,7 @@ impl PlayerBridge {
         let shared_loop = Arc::clone(&shared);
         let wake_loop = Arc::clone(&wake);
         let handle = thread::Builder::new()
-            .name("gobox-mpv-player".into())
+            .name("vetra-mpv-player".into())
             .spawn(move || run_player_actor(rx, shared_loop, wake_loop, silent, initial_volume))
             .expect("spawn player thread");
 

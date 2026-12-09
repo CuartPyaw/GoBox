@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>GoBox — Omarchy Pacman Repository</title>
+  <title>Vetra — Omarchy Pacman Repository</title>
   <style>
     :root {
       color-scheme: dark;
@@ -75,7 +75,7 @@
 </head>
 <body>
   <main>
-    <h1>GoBox for Omarchy</h1>
+    <h1>Vetra for Omarchy</h1>
     <p class="sub">基于纯 Rust + GTK 4 + libmpv 的本地视频播放器官方 Omarchy / Arch Linux (<code>x86_64</code>) pacman 软件源。</p>
 
     <div class="meta">
@@ -87,12 +87,12 @@
     <h2>方式一：添加 pacman 软件源（推荐，可随系统更新）</h2>
     <pre><code>sudo tee -a /etc/pacman.conf &gt;/dev/null &lt;&lt;'EOF'
 
-[gobox]
+[vetra]
 SigLevel = Optional TrustAll
 Server = {{REPO_URL}}/$arch
 EOF
 
-sudo pacman -Sy gobox</code></pre>
+sudo pacman -Sy vetra</code></pre>
 
     <h2>方式二：直接安装最新软件包</h2>
     <pre><code>sudo pacman -U {{REPO_URL}}/x86_64/{{PACKAGE_FILE}}</code></pre>

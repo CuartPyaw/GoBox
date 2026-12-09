@@ -23,7 +23,7 @@ use nsh_omarchy::{self as om, IconName, tokens};
 
 // ---- Fixed Apple Dark Liquid Glass Theme ----------------------------------
 
-/// Locks GoBox permanently to the fixed Apple Dark Liquid Glass palette and
+/// Locks Vetra permanently to the fixed Apple Dark Liquid Glass palette and
 /// installs all semantic design tokens into NSH without watching any external
 /// Omarchy theme configuration.
 pub fn init_liquid_glass_theme() {

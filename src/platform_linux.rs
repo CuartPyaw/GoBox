@@ -1,4 +1,4 @@
-//! Linux GTK 4 native video surface (`gobox.video`) and offscreen screenshot
+//! Linux GTK 4 native video surface (`vetra.video`) and offscreen screenshot
 //! hook (`OMARCHY_LOOK_SCREENSHOT`) for visual verification.
 
 #![cfg(target_os = "linux")]
@@ -247,31 +247,31 @@ impl Drop for GtkPreviewSurface {
 
 pub fn register_components(components: &Components) {
     components.register(
-        "gobox.video",
+        "vetra.video",
         Rc::new(|context: ComponentContext| -> Box<dyn NativeComponent> {
             Box::new(GtkVideoSurface::new(context))
         }),
     );
     components.register(
-        "gobox.preview",
+        "vetra.preview",
         Rc::new(|context: ComponentContext| -> Box<dyn NativeComponent> {
             Box::new(GtkPreviewSurface::new(context))
         }),
     );
 }
 
-/// If `GOBOX_SCREENSHOT_OUT` (or `OMARCHY_LOOK_SCREENSHOT`) is set, captures the
-/// active GTK window to a PNG after `GOBOX_SCREENSHOT_DELAY_MS` (default 900ms)
+/// If `VETRA_SCREENSHOT_OUT` (or `OMARCHY_LOOK_SCREENSHOT`) is set, captures the
+/// active GTK window to a PNG after `VETRA_SCREENSHOT_DELAY_MS` (default 900ms)
 /// and closes the window cleanly for automated visual verification.
 pub fn install_screenshot_hook_if_requested() {
-    let out_path = std::env::var("GOBOX_SCREENSHOT_OUT")
+    let out_path = std::env::var("VETRA_SCREENSHOT_OUT")
         .ok()
         .or_else(|| std::env::var("OMARCHY_LOOK_SCREENSHOT").ok())
         .filter(|s| !s.trim().is_empty());
     let Some(out_path) = out_path else {
         return;
     };
-    let delay_ms: u64 = std::env::var("GOBOX_SCREENSHOT_DELAY_MS")
+    let delay_ms: u64 = std::env::var("VETRA_SCREENSHOT_DELAY_MS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(900);
