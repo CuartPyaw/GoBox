@@ -195,6 +195,7 @@ pub struct State {
     pub muted: bool,
     pub ended: bool,
     pub loaded: bool,
+    pub seeking: bool,
     pub title: String,
     pub codec: String,
     pub tracks: Vec<Track>,
@@ -213,6 +214,7 @@ impl Default for State {
             muted: false,
             ended: false,
             loaded: false,
+            seeking: false,
             title: String::new(),
             codec: String::new(),
             tracks: Vec::new(),
@@ -457,6 +459,12 @@ impl Drop for SoftwareRenderer {
     }
 }
 
+struct PendingSeek {
+    target: f64,
+    started: Instant,
+    saw_seeking_event: bool,
+}
+
 pub struct Player {
     pub state: State,
     api: &'static MpvApi,
@@ -465,6 +473,7 @@ pub struct Player {
     wakeup_box: Option<*mut Box<dyn Fn() + Send + Sync>>,
     last_state: Option<Instant>,
     last_tracks: Option<Instant>,
+    pending_seek: Option<PendingSeek>,
 }
 
 unsafe impl Send for Player {}
@@ -485,6 +494,7 @@ impl Player {
             wakeup_box: None,
             last_state: None,
             last_tracks: None,
+            pending_seek: None,
         };
 
         let mut options = vec![
@@ -595,6 +605,7 @@ impl Player {
             speed: self.state.speed,
             ..State::default()
         };
+        self.pending_seek = None;
         self.last_state = None;
         self.last_tracks = None;
         self.set("pause", if paused { "yes" } else { "no" })
@@ -625,7 +636,12 @@ impl Player {
         self.api.check(code)
     }
 
-    pub fn seek(&self, seconds: f64) -> Result<(), String> {
+    pub fn clear_pending_seek(&mut self) {
+        self.pending_seek = None;
+        self.state.seeking = false;
+    }
+
+    pub fn seek(&mut self, seconds: f64) -> Result<(), String> {
         if !seconds.is_finite() {
             return Err("无效的播放位置".into());
         }
@@ -635,7 +651,19 @@ impl Player {
             seconds.max(0.0)
         };
         let target = format!("{clamped:.3}");
-        self.command(&["seek", &target, "absolute+exact"])
+        let res = self.command(&["seek", &target, "absolute+exact"]);
+        if res.is_ok() {
+            self.pending_seek = Some(PendingSeek {
+                target: clamped,
+                started: Instant::now(),
+                saw_seeking_event: false,
+            });
+            self.state.position = clamped;
+            self.state.ended = false;
+            self.state.seeking = true;
+            self.last_state = None;
+        }
+        res
     }
 
     pub fn add_subtitle(&mut self, path: &str) -> Result<(), String> {
@@ -698,11 +726,30 @@ impl Player {
             match ev.event_id {
                 MPV_EVENT_FILE_LOADED => {
                     self.state.loaded = true;
+                    self.clear_pending_seek();
                     self.last_state = None;
                     self.last_tracks = None;
                 }
-                MPV_EVENT_END_FILE
-                    if !ev.data.is_null() => {
+                MPV_EVENT_SEEK => {
+                    if let Some(ps) = &mut self.pending_seek {
+                        ps.saw_seeking_event = true;
+                    }
+                    self.state.seeking = true;
+                    self.last_state = None;
+                }
+                MPV_EVENT_PLAYBACK_RESTART => {
+                    if self
+                        .pending_seek
+                        .as_ref()
+                        .is_some_and(|ps| ps.saw_seeking_event)
+                    {
+                        self.pending_seek = None;
+                    }
+                    self.last_state = None;
+                }
+                MPV_EVENT_END_FILE => {
+                    self.clear_pending_seek();
+                    if !ev.data.is_null() {
                         let end = unsafe { *(ev.data.cast::<MpvEndFileEvent>()) };
                         if end.reason == MPV_END_FILE_REASON_ERROR {
                             self.state.loaded = false;
@@ -714,6 +761,7 @@ impl Player {
                             return Err(format!("无法播放：{detail}"));
                         }
                     }
+                }
                 _ => {}
             }
         }
@@ -724,11 +772,28 @@ impl Player {
             .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(80))
         {
             self.last_state = Some(now);
-            self.state.position = self.number(c"time-pos");
+            let mpv_seeking = self.flag(c"seeking");
+            let mpv_pos = self.number(c"time-pos");
+            if let Some(ps) = &mut self.pending_seek {
+                if mpv_seeking {
+                    ps.saw_seeking_event = true;
+                }
+                let finished = ps.saw_seeking_event && !mpv_seeking;
+                let landed = !mpv_seeking && (mpv_pos - ps.target).abs() <= 1.5;
+                let timed_out = ps.started.elapsed() >= Duration::from_millis(600);
+                if finished || landed || timed_out {
+                    self.pending_seek = None;
+                }
+            }
+            let still_seeking = mpv_seeking || self.pending_seek.is_some();
+            self.state.seeking = still_seeking;
+            if !still_seeking {
+                self.state.position = mpv_pos;
+                self.state.ended = self.flag(c"eof-reached");
+            }
             self.state.duration = self.number(c"duration");
             self.state.paused = self.flag(c"pause");
             self.state.muted = self.flag(c"mute");
-            self.state.ended = self.flag(c"eof-reached");
             self.state.volume = self.number(c"volume");
             self.state.speed = self.number(c"speed");
             self.state.width = self.number(c"dwidth") as i32;
@@ -779,6 +844,7 @@ impl Player {
     }
 
     pub fn close(&mut self) {
+        self.clear_pending_seek();
         if let Some(mut renderer) = self.renderer.take() {
             renderer.close();
         }
@@ -1838,5 +1904,68 @@ mod tests {
             .preview_frame(&token, &video_str, 3.0)
             .expect("preview after cancelled seek");
         assert_channel_dominant(&after_cancel.frame.to_rgba_image(), 160, 90, 1);
+    }
+
+    #[test]
+    fn seek_latches_target_position_across_immediate_polls() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let video = dir.path().join("seek-latch.mkv");
+        let video_str = video.to_str().unwrap().to_owned();
+        run_ffmpeg(&[
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=24",
+            "-t",
+            "6",
+            "-c:v",
+            "mpeg4",
+            "-g",
+            "24",
+            "-threads",
+            "1",
+            &video_str,
+        ]);
+
+        let mut p = Player::new(true).expect("mpv init");
+        p.open(&video_str, 0.0).expect("open video");
+        let load_deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < load_deadline {
+            p.poll().expect("poll load");
+            if p.state.loaded && p.state.duration > 4.0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(p.state.loaded && p.state.duration > 4.0);
+
+        p.seek(4.0).expect("seek 4s");
+        assert!(p.state.seeking);
+        assert!((p.state.position - 4.0).abs() < 0.01);
+
+        let seek_deadline = Instant::now() + Duration::from_secs(3);
+        let mut settled = false;
+        while Instant::now() < seek_deadline {
+            p.poll().expect("poll during seek");
+            assert!(
+                p.state.position >= 3.5,
+                "position reverted during seek settle: {}",
+                p.state.position
+            );
+            if !p.state.seeking {
+                settled = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(settled, "seek did not settle in time");
+        assert!(
+            (p.state.position - 4.0).abs() <= 0.8,
+            "unexpected settled position: {}",
+            p.state.position
+        );
+        p.close();
     }
 }

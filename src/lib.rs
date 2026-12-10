@@ -1884,6 +1884,7 @@ fn build_transport_bar(ctrl: VetraController) -> impl IntoElement {
     let c_seek_max = ctrl.clone();
     let c_seek_dis = ctrl.clone();
     let c_seek_chg = ctrl.clone();
+    let c_seek_end = ctrl.clone();
     let c_layout = ctrl.clone();
     let c_hover = ctrl.clone();
     let c_leave = ctrl.clone();
@@ -1940,7 +1941,7 @@ fn build_transport_bar(ctrl: VetraController) -> impl IntoElement {
                 .items_center()
                 .gap(px(tokens::SPACE_3))
                 .child(
-                    text(move || clock(c_pos_txt.player_state.get().position))
+                    text(move || clock(c_pos_txt.displayed_position()))
                         .w(px(56.0))
                         .text_size(px(tokens::TEXT_SM))
                         .font_family(tokens::font_mono)
@@ -1971,11 +1972,16 @@ fn build_transport_bar(ctrl: VetraController) -> impl IntoElement {
                                 .step(0.25)
                                 .disabled(move || !c_seek_dis.player_state.get().loaded)
                                 .value(move || {
-                                    SliderValue::Single(c_seek_val.player_state.get().position)
+                                    SliderValue::Single(c_seek_val.displayed_position())
                                 })
                                 .on_change(move |val: &SliderValue| {
                                     if let SliderValue::Single(target) = *val {
-                                        c_seek_chg.seek_to(target);
+                                        c_seek_chg.scrub_to(target);
+                                    }
+                                })
+                                .on_change_end(move |val: &SliderValue| {
+                                    if let SliderValue::Single(target) = *val {
+                                        c_seek_end.commit_scrub(target);
                                     }
                                 }),
                         )

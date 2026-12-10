@@ -371,6 +371,7 @@ pub struct VetraController {
     pub selected_paths: Signal<HashSet<String>>,
     pub confirm_batch_remove: Signal<bool>,
     pub player_state: Signal<MpvState>,
+    pub scrub_position: Signal<Option<f64>>,
     pub thumbs: Signal<HashMap<String, SharedString>>,
 
     pub preview_visible: Signal<bool>,
@@ -463,6 +464,7 @@ impl VetraController {
             selected_paths: signal(HashSet::new()),
             confirm_batch_remove: signal(false),
             player_state: signal(init_mpv),
+            scrub_position: signal(None),
             thumbs: signal(HashMap::new()),
             preview_visible: signal(false),
             preview_x: signal(0.0),
@@ -578,9 +580,13 @@ impl VetraController {
     }
 
     fn tick(&self) {
-        if self.page.get_untracked().as_ref() != "正在播放" && self.preview_visible.get_untracked()
-        {
-            self.hide_seek_preview();
+        if self.page.get_untracked().as_ref() != "正在播放" {
+            if self.preview_visible.get_untracked() {
+                self.hide_seek_preview();
+            }
+            if self.scrub_position.get_untracked().is_some() {
+                self.scrub_position.set(None);
+            }
         }
         if !self.enable_mpv {
             return;
@@ -590,6 +596,9 @@ impl VetraController {
         }
 
         let snap = self.bridge.snapshot();
+        if !snap.state.loaded && self.scrub_position.get_untracked().is_some() {
+            self.scrub_position.set(None);
+        }
         if self.player_state.get_untracked() != snap.state {
             self.player_state.set(snap.state.clone());
         }
@@ -652,6 +661,9 @@ impl VetraController {
         let target_str: SharedString = target.to_owned().into();
         if target != "正在播放" {
             self.hide_seek_preview();
+            if self.scrub_position.get_untracked().is_some() {
+                self.scrub_position.set(None);
+            }
         }
         if self.page.get_untracked() != target_str {
             self.exit_manage_mode();
@@ -728,6 +740,7 @@ impl VetraController {
             }
         }
         self.hide_seek_preview();
+        self.scrub_position.set(None);
         *self.ended_latched.borrow_mut() = false;
         self.current.set(Some(path.to_owned()));
         self.queue.update(|q| {
@@ -786,6 +799,7 @@ impl VetraController {
         }
         self.save();
         self.hide_seek_preview();
+        self.scrub_position.set(None);
         self.preview_tracker.borrow_mut().reset_all();
         self.preview_bridge.set_frame(None);
         *self.ended_latched.borrow_mut() = false;
@@ -827,20 +841,89 @@ impl VetraController {
         }
     }
 
-    pub fn seek_to(&self, seconds: f64) {
-        if self.current.get_untracked().is_none() {
+    pub fn displayed_position(&self) -> f64 {
+        if let Some(scrub) = self.scrub_position.get() {
+            let duration = self.player_state.with_untracked(|s| s.duration);
+            if duration > 0.0 {
+                scrub.clamp(0.0, duration)
+            } else {
+                scrub.max(0.0)
+            }
+        } else {
+            self.player_state.get().position
+        }
+    }
+
+    pub fn scrub_to(&self, seconds: f64) {
+        if self.current.get_untracked().is_none() || !seconds.is_finite() {
             return;
         }
-        self.player_state.update(|s| {
-            s.position = seconds.clamp(0.0, s.duration.max(0.0));
+        let duration = self.player_state.with_untracked(|s| s.duration);
+        let clamped = if duration > 0.0 {
+            seconds.clamp(0.0, duration)
+        } else {
+            seconds.max(0.0)
+        };
+        self.scrub_position.set(Some(clamped));
+    }
+
+    pub fn commit_scrub(&self, seconds: f64) {
+        let was_scrubbing = self.scrub_position.get_untracked().is_some();
+        if self.current.get_untracked().is_none() || !seconds.is_finite() {
+            self.scrub_position.set(None);
+            return;
+        }
+        let duration = self.player_state.with_untracked(|s| s.duration);
+        let clamped = if duration > 0.0 {
+            seconds.clamp(0.0, duration)
+        } else {
+            seconds.max(0.0)
+        };
+        let current_pos = self.player_state.with_untracked(|s| s.position);
+        if was_scrubbing || (current_pos - clamped).abs() > 0.05 {
+            self.seek_to(clamped);
+        }
+        self.scrub_position.set(None);
+    }
+
+    pub fn seek_to(&self, seconds: f64) {
+        if self.current.get_untracked().is_none() || !seconds.is_finite() {
+            return;
+        }
+        let clamped = self.player_state.with_untracked(|s| {
+            if s.duration > 0.0 {
+                seconds.clamp(0.0, s.duration)
+            } else {
+                seconds.max(0.0)
+            }
         });
-        self.bridge.seek(seconds);
+        self.player_state.update(|s| {
+            s.position = clamped;
+            s.ended = false;
+            if self.enable_mpv {
+                s.seeking = true;
+            }
+        });
+        self.bridge.seek(clamped);
     }
 
     pub fn seek_by(&self, delta: f64) {
-        if self.current.get_untracked().is_none() {
+        if self.current.get_untracked().is_none() || !delta.is_finite() {
             return;
         }
+        self.scrub_position.set(None);
+        self.player_state.update(|s| {
+            let raw = (s.position + delta).max(0.0);
+            s.position = if s.duration > 0.0 {
+                raw.min(s.duration)
+            } else {
+                raw
+            };
+            s.ended = false;
+            if self.enable_mpv {
+                s.seeking = true;
+            }
+        });
         self.bridge.seek_relative(delta);
     }
 
@@ -1644,6 +1727,7 @@ impl VetraController {
 
     pub fn shutdown(&self) {
         self.hide_seek_preview();
+        self.scrub_position.set(None);
         self.preview_tracker.borrow_mut().reset_all();
         self.preview_bridge.set_frame(None);
         self.save();

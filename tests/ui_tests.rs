@@ -10,9 +10,9 @@ use vetra::{
     player_bridge::{active_bridge, active_preview_bridge},
     state::{LaunchConfig, set_test_config},
 };
-use nsh_core::prelude::{px, size};
+use nsh_core::prelude::{point, px, size};
 use nsh_engine::EngineConfig;
-use nsh_testing::{Headless, windowed_root};
+use nsh_testing::{DragOptions, Headless, windowed_root};
 
 static UI_LOCK: Mutex<()> = Mutex::new(());
 
@@ -1371,5 +1371,140 @@ fn manage_mode_and_card_delete_respect_playing_protection_and_confirm_batch() {
     assert_eq!(reloaded.items.len(), 1);
     assert_eq!(reloaded.items[0].title, "星际穿越");
 
+    set_test_config(None);
+}
+
+#[test]
+fn seek_bar_drag_and_release_does_not_flicker_or_bounce_back() {
+    let _guard = UI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let video = dir.path().join("seek-drag.mkv");
+    let video_str = video.to_str().expect("utf8");
+
+    let out = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=24",
+            "-t",
+            "6",
+            "-c:v",
+            "mpeg4",
+            "-g",
+            "24",
+            "-threads",
+            "1",
+            video_str,
+        ])
+        .output()
+        .expect("ffmpeg must be installed");
+    assert!(
+        out.status.success(),
+        "ffmpeg failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let lib_path = dir.path().join("library.json");
+    let mut lib = Library::load(&lib_path).expect("load empty");
+    lib.merge(vec![Media {
+        path: video_str.to_owned(),
+        title: "拖动不闪烁".into(),
+        size: fs::metadata(&video).expect("meta").len() as i64,
+        modified: Utc::now(),
+        position: 0.0,
+        duration: 6.0,
+        last_played: None,
+        favorite: false,
+    }]);
+    lib.save().expect("seed library.json");
+
+    let mut app = start_headless(LaunchConfig {
+        data_dir: dir.path().to_path_buf(),
+        initial_paths: Vec::new(),
+        silent: true,
+        enable_mpv: true,
+    });
+
+    app.wait_for("text:1 个本地视频").expect("library count");
+    app.press("播放 拖动不闪烁").expect("play test video");
+    app.wait_for("text:00:06").expect("video loaded with duration");
+
+    let bar_layout = app
+        .screen()
+        .layout("id:seek-bar")
+        .expect("query seek-bar layout")
+        .expect("seek-bar laid out");
+    let rail_len = (bar_layout.bounds.size.width.0 - 14.0).max(100.0);
+    let drag_dx = rail_len * (4.0 / 6.0);
+
+    app.drag_and_hold(
+        "label:播放进度",
+        point(px(drag_dx), px(0.0)),
+        DragOptions::default(),
+    )
+    .expect("drag and hold seek thumb");
+
+    // Hold across multiple 80ms tick() cycles: UI readout stays at scrubbed time
+    // and bridge does not spam seeks mid-drag.
+    for _ in 0..7 {
+        app.wait(Duration::from_millis(40)).expect("pump hold frame");
+        assert!(
+            !app.shows("00:00") && !app.shows("00:01"),
+            "seek bar bounced back during drag hold"
+        );
+        let bridge_pos = active_bridge()
+            .expect("active bridge")
+            .snapshot()
+            .state
+            .position;
+        assert!(
+            bridge_pos < 2.5,
+            "drag mid-hold should not commit mpv seek early, got {bridge_pos}"
+        );
+    }
+
+    app.drop_held().expect("release seek thumb");
+
+    for _ in 0..15 {
+        app.wait(Duration::from_millis(30))
+            .expect("pump post-release frame");
+        assert!(
+            !app.shows("00:00") && !app.shows("00:01") && !app.shows("00:02"),
+            "seek bar flickered back after drag release"
+        );
+        let snap = active_bridge().expect("active bridge").snapshot();
+        assert!(
+            snap.state.position >= 3.0,
+            "bridge position bounced back after release: {} (seeking={})",
+            snap.state.position,
+            snap.state.seeking
+        );
+    }
+
+    let final_deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < final_deadline {
+        let snap = active_bridge().expect("active bridge").snapshot();
+        assert!(
+            snap.state.position >= 3.0,
+            "bridge position bounced back while settling: {}",
+            snap.state.position
+        );
+        if !snap.state.seeking {
+            assert!(
+                snap.state.position >= 3.25,
+                "unexpected settled position after drag: {}",
+                snap.state.position
+            );
+            break;
+        }
+        app.wait(Duration::from_millis(25)).expect("wait settle");
+    }
+
+    if let Some(bridge) = active_bridge() {
+        bridge.shutdown();
+    }
     set_test_config(None);
 }

@@ -22,17 +22,23 @@ pub struct PlayerSnapshot {
     pub error: Option<String>,
     pub init_error: Option<String>,
     pub seq: u64,
+    pub applied_seek_gen: u64,
 }
 
 enum PlayerCmd {
     Open {
         path: String,
         position: f64,
+        seek_gen: u64,
     },
-    Stop,
+    Stop {
+        seek_gen: u64,
+    },
     TogglePlay,
-    Seek(f64),
-    SeekRelative(f64),
+    Seek {
+        seconds: f64,
+        seek_gen: u64,
+    },
     SetVolume(f64),
     CycleMute,
     SetSpeed(f64),
@@ -82,6 +88,7 @@ struct SharedState {
     frame_listener: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     render_dirty: AtomicBool,
     stopped: AtomicBool,
+    seek_gen: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -105,6 +112,7 @@ impl PlayerBridge {
                 error: None,
                 init_error: None,
                 seq: 0,
+                applied_seek_gen: 0,
             }),
             latest_frame: Mutex::new(None),
             played_frames: Mutex::new(VecDeque::with_capacity(64)),
@@ -112,6 +120,7 @@ impl PlayerBridge {
             frame_listener: Mutex::new(None),
             render_dirty: AtomicBool::new(false),
             stopped: AtomicBool::new(!enabled),
+            seek_gen: AtomicU64::new(0),
         });
         let wake = Arc::new(BridgeWake::default());
 
@@ -154,10 +163,16 @@ impl PlayerBridge {
         if let Ok(mut played) = self.shared.played_frames.lock() {
             played.clear();
         }
+        let seek_gen = self.shared.seek_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Ok(mut snap) = self.shared.snapshot.lock() {
+            snap.state.seeking = false;
+            snap.seq = snap.seq.wrapping_add(1);
+        }
         self.notify_frame_listener();
         self.send(PlayerCmd::Open {
             path: path.into(),
             position,
+            seek_gen,
         });
     }
 
@@ -168,10 +183,12 @@ impl PlayerBridge {
         if let Ok(mut played) = self.shared.played_frames.lock() {
             played.clear();
         }
+        let seek_gen = self.shared.seek_gen.fetch_add(1, Ordering::AcqRel) + 1;
         if let Ok(mut snap) = self.shared.snapshot.lock() {
             snap.state.loaded = false;
             snap.state.paused = true;
             snap.state.ended = false;
+            snap.state.seeking = false;
             snap.state.position = 0.0;
             snap.state.duration = 0.0;
             snap.state.width = 0;
@@ -182,7 +199,7 @@ impl PlayerBridge {
             snap.seq = snap.seq.wrapping_add(1);
         }
         self.notify_frame_listener();
-        self.send(PlayerCmd::Stop);
+        self.send(PlayerCmd::Stop { seek_gen });
     }
 
     pub fn toggle_play(&self) {
@@ -190,11 +207,54 @@ impl PlayerBridge {
     }
 
     pub fn seek(&self, seconds: f64) {
-        self.send(PlayerCmd::Seek(seconds));
+        if !seconds.is_finite() {
+            return;
+        }
+        let seek_gen = self.shared.seek_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let clamped = if let Ok(mut snap) = self.shared.snapshot.lock() {
+            let clamped = if snap.state.duration > 0.0 {
+                seconds.clamp(0.0, snap.state.duration)
+            } else {
+                seconds.max(0.0)
+            };
+            snap.state.position = clamped;
+            snap.state.ended = false;
+            snap.state.seeking = true;
+            snap.seq = snap.seq.wrapping_add(1);
+            clamped
+        } else {
+            seconds.max(0.0)
+        };
+        self.send(PlayerCmd::Seek {
+            seconds: clamped,
+            seek_gen,
+        });
     }
 
     pub fn seek_relative(&self, delta: f64) {
-        self.send(PlayerCmd::SeekRelative(delta));
+        if !delta.is_finite() {
+            return;
+        }
+        let seek_gen = self.shared.seek_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let clamped = if let Ok(mut snap) = self.shared.snapshot.lock() {
+            let raw = (snap.state.position + delta).max(0.0);
+            let clamped = if snap.state.duration > 0.0 {
+                raw.min(snap.state.duration)
+            } else {
+                raw
+            };
+            snap.state.position = clamped;
+            snap.state.ended = false;
+            snap.state.seeking = true;
+            snap.seq = snap.seq.wrapping_add(1);
+            clamped
+        } else {
+            delta.max(0.0)
+        };
+        self.send(PlayerCmd::Seek {
+            seconds: clamped,
+            seek_gen,
+        });
     }
 
     pub fn set_volume(&self, volume: f64) {
@@ -489,6 +549,8 @@ fn run_player_actor(
 
     let mut frame_seq = 0_u64;
     let mut last_captured_sec: Option<u32> = None;
+    let mut applied_seek_gen = 0_u64;
+    let mut pending_seek: Option<(f64, u64)> = None;
 
     let record_err = |shared: &SharedState, res: Result<(), String>| {
         if let Err(err) = res
@@ -499,12 +561,28 @@ fn run_player_actor(
         }
     };
 
+    let flush_pending_seek = |player: &mut Player,
+                              shared: &SharedState,
+                              pending_seek: &mut Option<(f64, u64)>,
+                              applied_seek_gen: &mut u64| {
+        if let Some((sec, seek_gen)) = pending_seek.take() {
+            *applied_seek_gen = (*applied_seek_gen).max(seek_gen);
+            record_err(shared, player.seek(sec));
+        }
+    };
+
     while !shared.stopped.load(Ordering::SeqCst) {
         let seen = wake.snapshot();
 
         while let Ok(cmd) = rx.try_recv() {
             match cmd {
-                PlayerCmd::Open { path, position } => {
+                PlayerCmd::Open {
+                    path,
+                    position,
+                    seek_gen,
+                } => {
+                    pending_seek = None;
+                    applied_seek_gen = applied_seek_gen.max(seek_gen);
                     if let Ok(mut played) = shared.played_frames.lock() {
                         played.clear();
                     }
@@ -512,7 +590,10 @@ fn run_player_actor(
                     let res = player.open(&path, position);
                     record_err(&shared, res);
                 }
-                PlayerCmd::Stop => {
+                PlayerCmd::Stop { seek_gen } => {
+                    pending_seek = None;
+                    applied_seek_gen = applied_seek_gen.max(seek_gen);
+                    player.clear_pending_seek();
                     if let Ok(mut played) = shared.played_frames.lock() {
                         played.clear();
                     }
@@ -531,6 +612,12 @@ fn run_player_actor(
                     record_err(&shared, res);
                 }
                 PlayerCmd::TogglePlay => {
+                    flush_pending_seek(
+                        &mut player,
+                        &shared,
+                        &mut pending_seek,
+                        &mut applied_seek_gen,
+                    );
                     let res = if player.state.ended {
                         player.seek(0.0).and_then(|()| player.set("pause", "no"))
                     } else {
@@ -538,12 +625,8 @@ fn run_player_actor(
                     };
                     record_err(&shared, res);
                 }
-                PlayerCmd::Seek(sec) => {
-                    record_err(&shared, player.seek(sec));
-                }
-                PlayerCmd::SeekRelative(delta) => {
-                    let target = (player.state.position + delta).max(0.0);
-                    record_err(&shared, player.seek(target));
+                PlayerCmd::Seek { seconds, seek_gen } => {
+                    pending_seek = Some((seconds, seek_gen));
                 }
                 PlayerCmd::SetVolume(vol) => {
                     let text = format!("{:.0}", vol.clamp(0.0, 100.0));
@@ -567,6 +650,12 @@ fn run_player_actor(
                     record_err(&shared, player.add_subtitle(&path));
                 }
                 PlayerCmd::Screenshot { path, reply } => {
+                    flush_pending_seek(
+                        &mut player,
+                        &shared,
+                        &mut pending_seek,
+                        &mut applied_seek_gen,
+                    );
                     let res = player.command(&["screenshot-to-file", &path, "subtitles"]);
                     let _ = reply.send(res);
                 }
@@ -577,15 +666,30 @@ fn run_player_actor(
             }
         }
 
+        flush_pending_seek(
+            &mut player,
+            &shared,
+            &mut pending_seek,
+            &mut applied_seek_gen,
+        );
+
         let poll_res = player.poll();
         {
+            let latest_gen = shared.seek_gen.load(Ordering::Acquire);
             let mut snap = shared.snapshot.lock().unwrap_or_else(|e| e.into_inner());
             if let Err(err) = poll_res {
                 snap.error = Some(err);
                 snap.seq = snap.seq.wrapping_add(1);
             }
-            if snap.state != player.state {
-                snap.state = player.state.clone();
+            let mut next_state = player.state.clone();
+            if applied_seek_gen < latest_gen {
+                next_state.position = snap.state.position;
+                next_state.ended = false;
+                next_state.seeking = true;
+            }
+            if snap.state != next_state || snap.applied_seek_gen != applied_seek_gen {
+                snap.state = next_state;
+                snap.applied_seek_gen = applied_seek_gen;
                 snap.seq = snap.seq.wrapping_add(1);
             }
         }
@@ -603,6 +707,7 @@ fn run_player_actor(
 
             let duration = player.state.duration;
             let position = player.state.position;
+            let seeking = player.state.seeking;
             let was_dirty = shared.render_dirty.swap(false, Ordering::AcqRel);
             let _ = was_dirty;
             match player.frame_rgbx(w, h) {
@@ -624,7 +729,11 @@ fn run_player_actor(
                     {
                         cb();
                     }
-                    if duration > 0.0 && position.is_finite() && position >= 0.0 {
+                    if duration > 0.0
+                        && position.is_finite()
+                        && position >= 0.0
+                        && !seeking
+                    {
                         let max_sec = (duration as u32).saturating_sub(1);
                         let sec = (position as u32).min(max_sec);
                         if last_captured_sec != Some(sec)
@@ -750,5 +859,85 @@ mod tests {
         bridge.set_frame(None);
         assert!(bridge.latest_frame().is_none());
         assert_eq!(hits.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn seek_coalesces_and_never_reverts_snapshot_position() {
+        use std::{process::Command, time::Instant};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let video = dir.path().join("bridge-seek.mkv");
+        let video_str = video.to_str().expect("utf8").to_owned();
+        let out = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x180:rate=24",
+                "-t",
+                "6",
+                "-c:v",
+                "mpeg4",
+                "-g",
+                "24",
+                "-threads",
+                "1",
+                &video_str,
+            ])
+            .output()
+            .expect("ffmpeg must be installed");
+        assert!(
+            out.status.success(),
+            "ffmpeg failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let bridge = PlayerBridge::new(true, 80.0, true);
+        bridge.open(video_str, 0.0);
+
+        let load_deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < load_deadline {
+            let snap = bridge.snapshot();
+            if snap.state.loaded && snap.state.duration > 4.0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(bridge.snapshot().state.loaded);
+
+        bridge.seek(1.5);
+        bridge.seek(2.5);
+        bridge.seek(4.0);
+
+        let immediate = bridge.snapshot();
+        assert!(immediate.state.seeking);
+        assert!((immediate.state.position - 4.0).abs() < 0.01);
+
+        let seek_deadline = Instant::now() + Duration::from_secs(3);
+        let mut settled = false;
+        while Instant::now() < seek_deadline {
+            let snap = bridge.snapshot();
+            assert!(
+                snap.state.position >= 3.5,
+                "snapshot position bounced back: {} (seeking={}, gen={})",
+                snap.state.position,
+                snap.state.seeking,
+                snap.applied_seek_gen
+            );
+            if !snap.state.seeking && snap.applied_seek_gen >= 3 {
+                settled = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(settled, "coalesced seek did not settle in time");
+        let final_pos = bridge.snapshot().state.position;
+        assert!(
+            (final_pos - 4.0).abs() <= 0.8,
+            "unexpected final position: {final_pos}"
+        );
+        bridge.shutdown();
     }
 }
