@@ -1,6 +1,8 @@
 //! Crisp Lucide-compatible media and playback SVG glyphs drawn with
 //! `currentColor` for Vetra's fixed Apple Liquid Glass interface.
 
+use std::{cell::RefCell, rc::Rc, time::Duration};
+
 use crate::ui;
 use nsh_core::{
     element::{ImageSrc, Svg},
@@ -112,8 +114,9 @@ pub fn media_svg(glyph: MediaGlyph, size_pt: f32) -> Svg {
         .accessibility_elements_hidden(true)
 }
 
-/// Rounded Liquid Glass ghost icon button with accessible label, focus ring,
-/// and subtle frosted hover/press states.
+/// Rounded Liquid Glass ghost icon button with monochrome white (dark mode)
+/// / black (light mode) glyphs, accessible label, focus ring, and subtle
+/// monochrome hover/active states.
 pub fn glyph_button(
     glyph: impl Fn() -> MediaGlyph + 'static,
     label: impl Into<SharedString>,
@@ -122,23 +125,37 @@ pub fn glyph_button(
     on_press: impl Fn() + 'static,
 ) -> View {
     let label = label.into();
+    let active = computed(active_tint);
     view()
         .size(px(tokens::CONTROL_MD))
         .items_center()
         .justify_center()
         .rounded(px(ui::RADIUS_FULL))
         .border(px(tokens::BORDER))
-        .border_color(transparent_black())
+        .border_color(move || {
+            if active.get() {
+                ui::control_active_border()
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .bg(move || {
+            if active.get() {
+                ui::control_active_bg()
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
         .cursor_pointer()
         .transition()
         .style_with(move |s| ui::apply_spring_ease(s, ui::spring_snappy()))
         .focus_visible(|s| s.border_color(tokens::focus_border))
         .hover(|s| {
-            s.bg(rgba(0xffffff1a))
-                .border_color(rgba(0xffffff24))
+            s.bg(ui::control_hover_bg())
+                .border_color(ui::control_hover_border())
                 .scale(1.06)
         })
-        .active(|s| s.bg(rgba(0xffffff29)).scale(0.92))
+        .active(|s| s.bg(ui::control_pressed_bg()).scale(0.92))
         .disabled_style(|s| s.opacity(0.38))
         .disabled(disabled)
         .accessible(true)
@@ -147,52 +164,117 @@ pub fn glyph_button(
         .on_press(move |_: &PressEvent| on_press())
         .child(
             view()
-                .text_color(move || {
-                    if active_tint() {
-                        ui::glass_accent_bright()
-                    } else {
-                        tokens::foreground()
-                    }
-                })
+                .text_color(ui::control_fg())
                 .child(dynamic(move || media_svg(glyph(), 15.0))),
         )
 }
 
-/// Primary circular glacier-blue Liquid Glass orb for the main Play/Pause transport action.
+/// Primary transparent monochrome glyph button for the main Play/Pause
+/// transport action: crisp white glyph in dark mode, black in light mode,
+/// with no solid background disc at rest. Pulses with the same tactile press
+/// scale and translucent highlight whenever `pulse_tick` increments (e.g. `Space` / `K`).
 pub fn primary_glyph_button(
     glyph: impl Fn() -> MediaGlyph + 'static,
     label: impl Fn() -> SharedString + 'static,
     disabled: impl Fn() -> bool + 'static,
+    pulse_tick: Signal<u64>,
     on_press: impl Fn() + 'static,
 ) -> View {
-    view()
-        .size(px(tokens::CONTROL_LG + 6.0))
-        .items_center()
-        .justify_center()
-        .rounded(px(ui::RADIUS_FULL))
-        .bg(rgb(0x0a84ff))
-        .bg_linear(deg(145.0))
-        .gradient_from(rgb(0x5ac8fa))
-        .gradient_via(rgb(0x2490ff))
-        .gradient_to(rgb(0x0a66e6))
-        .border(px(tokens::BORDER))
-        .border_color(rgba(0xd8f3ff66))
-        .shadow(ui::glass_primary_pill_shadow())
-        .cursor_pointer()
-        .transition()
-        .style_with(move |s| ui::apply_spring_ease(s, ui::spring_snappy()))
-        .focus_visible(|s| s.border_color(tokens::bright))
-        .hover(|s| s.scale(1.06).border_color(rgba(0xe8f8ff99)))
-        .active(|s| s.scale(0.93).opacity(0.9))
-        .disabled_style(|s| s.opacity(0.38))
-        .disabled(disabled)
-        .accessible(true)
-        .role(AccessibilityRole::Button)
-        .label(label)
-        .on_press(move |_: &PressEvent| on_press())
-        .child(
-            view()
-                .text_color(white())
-                .child(dynamic(move || media_svg(glyph(), 16.0))),
-        )
+    let press_motion = motion();
+    let pressed_flash = signal(false);
+    let last_tick = Rc::new(RefCell::new(untracked(|| pulse_tick.get())));
+    let flash_timer: Rc<RefCell<Option<Spawned<()>>>> = Rc::new(RefCell::new(None));
+
+    let trigger_press_pulse = {
+        let flash_timer = Rc::clone(&flash_timer);
+        move || {
+            untracked(|| {
+                if let Some(prev) = flash_timer.borrow_mut().take() {
+                    prev.cancel();
+                }
+                pressed_flash.set(true);
+                let timer_slot = Rc::clone(&flash_timer);
+                let handle = set_timeout(Duration::from_millis(120), move || {
+                    *timer_slot.borrow_mut() = None;
+                    pressed_flash.set(false);
+                });
+                *flash_timer.borrow_mut() = Some(handle);
+                if !reduce_motion() {
+                    press_motion.stop();
+                    let _ = press_motion.play(ui::play_toggle_press_spec());
+                }
+            });
+        }
+    };
+
+    {
+        let last_tick = Rc::clone(&last_tick);
+        let trigger = trigger_press_pulse.clone();
+        effect(move || {
+            let tick = pulse_tick.get();
+            if *last_tick.borrow() == tick {
+                return;
+            }
+            *last_tick.borrow_mut() = tick;
+            trigger();
+        });
+    }
+
+    cleanup(move || {
+        if let Some(prev) = flash_timer.borrow_mut().take() {
+            prev.cancel();
+        }
+        press_motion.stop();
+    });
+
+    view().bind_motion(&press_motion).child(
+        view()
+            .size(px(tokens::CONTROL_LG + 6.0))
+            .items_center()
+            .justify_center()
+            .rounded(px(ui::RADIUS_FULL))
+            .bg(move || {
+                if pressed_flash.get() {
+                    ui::control_pressed_bg()
+                } else {
+                    AdaptiveColor::TRANSPARENT
+                }
+            })
+            .border(px(tokens::BORDER))
+            .border_color(move || {
+                if pressed_flash.get() {
+                    ui::control_hover_border()
+                } else {
+                    AdaptiveColor::TRANSPARENT
+                }
+            })
+            .cursor_pointer()
+            .transition()
+            .style_with(move |s| ui::apply_spring_ease(s, ui::spring_snappy()))
+            .focus_visible(|s| s.border_color(tokens::focus_border))
+            .hover(|s| {
+                s.scale(1.08)
+                    .bg(ui::control_hover_bg())
+                    .border_color(ui::control_hover_border())
+            })
+            .active(|s| s.scale(0.92).bg(ui::control_pressed_bg()))
+            .disabled_style(|s| s.opacity(0.38))
+            .disabled(disabled)
+            .accessible(true)
+            .role(AccessibilityRole::Button)
+            .label(label)
+            .on_press(move |ev: &PressEvent| {
+                // Keyboard activation (Space / Enter on focused button) sets `clicks == 0`
+                // and skips pointer `:active` styling; pulse it the same way as global Space.
+                if ev.clicks == 0 {
+                    trigger_press_pulse();
+                }
+                on_press();
+            })
+            .child(
+                view()
+                    .text_color(ui::control_fg())
+                    .child(dynamic(move || media_svg(glyph(), 20.0))),
+            ),
+    )
 }

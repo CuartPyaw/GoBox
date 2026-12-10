@@ -147,6 +147,24 @@ impl Library {
         self.items.iter_mut().find(|item| item.path == path)
     }
 
+    /// Removes every entry whose path is in `paths` and returns the removed items.
+    pub fn remove_paths(&mut self, paths: &HashSet<String>) -> Vec<Media> {
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        let mut removed = Vec::new();
+        let mut kept = Vec::with_capacity(self.items.len());
+        for item in self.items.drain(..) {
+            if paths.contains(&item.path) {
+                removed.push(item);
+            } else {
+                kept.push(item);
+            }
+        }
+        self.items = kept;
+        removed
+    }
+
     /// Saves atomically via a temp file in the target directory + `sync_all` +
     /// `rename`, never truncating the existing file in place.
     pub fn save(&self) -> Result<(), String> {
@@ -515,5 +533,56 @@ mod tests {
 
         let custom = root.path().join("custom-state");
         assert!(!migrate_legacy_data_dir(&custom).expect("no-op for custom dir"));
+    }
+
+    #[test]
+    fn remove_paths_removes_only_matching_entries_and_persists() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lib_path = dir.path().join("library.json");
+        let mut lib = Library::load(&lib_path).expect("load empty");
+        let now = Utc::now();
+        lib.items = vec![
+            Media {
+                path: "/tmp/a.mp4".into(),
+                title: "A".into(),
+                size: 100,
+                modified: now,
+                position: 0.0,
+                duration: 60.0,
+                last_played: None,
+                favorite: false,
+            },
+            Media {
+                path: "/tmp/b.mp4".into(),
+                title: "B".into(),
+                size: 200,
+                modified: now,
+                position: 10.0,
+                duration: 120.0,
+                last_played: Some(now),
+                favorite: true,
+            },
+            Media {
+                path: "/tmp/c.mp4".into(),
+                title: "C".into(),
+                size: 300,
+                modified: now,
+                position: 0.0,
+                duration: 180.0,
+                last_played: None,
+                favorite: false,
+            },
+        ];
+
+        let targets: HashSet<String> = ["/tmp/a.mp4".to_owned(), "/tmp/c.mp4".to_owned()].into();
+        let removed = lib.remove_paths(&targets);
+        assert_eq!(removed.len(), 2);
+        assert_eq!(lib.items.len(), 1);
+        assert_eq!(lib.items[0].path, "/tmp/b.mp4");
+
+        lib.save().expect("save after remove");
+        let reloaded = Library::load(&lib_path).expect("reload");
+        assert_eq!(reloaded.items.len(), 1);
+        assert_eq!(reloaded.items[0].path, "/tmp/b.mp4");
     }
 }

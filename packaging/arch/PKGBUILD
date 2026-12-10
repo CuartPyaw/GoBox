@@ -44,6 +44,9 @@ package() {
     install -Dm755 "target/release/vetra" "$pkgdir/usr/bin/vetra"
     install -Dm644 "resources/vetra.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/vetra.svg"
     install -Dm644 "resources/vetra.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/vetra.png"
+    for s in 16 24 32 48 64 128 256; do
+        install -Dm644 "resources/icons/${s}.png" "$pkgdir/usr/share/icons/hicolor/${s}x${s}/apps/vetra.png"
+    done
     install -Dm644 "resources/vetra.desktop" "$pkgdir/usr/share/applications/vetra.desktop"
     install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

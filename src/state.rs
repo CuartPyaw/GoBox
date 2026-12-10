@@ -357,6 +357,7 @@ pub fn jpeg_data_uri(bytes: &[u8]) -> SharedString {
 pub struct VetraController {
     pub page: Signal<SharedString>,
     pub scroll_top_tick: Signal<u64>,
+    pub play_toggle_tick: Signal<u64>,
     pub query: Signal<SharedString>,
     pub items: Signal<Vec<Media>>,
     pub current: Signal<Option<String>>,
@@ -366,6 +367,9 @@ pub struct VetraController {
     pub repeat: Signal<bool>,
     pub fullscreen: Signal<bool>,
     pub busy: Signal<bool>,
+    pub manage_mode: Signal<bool>,
+    pub selected_paths: Signal<HashSet<String>>,
+    pub confirm_batch_remove: Signal<bool>,
     pub player_state: Signal<MpvState>,
     pub thumbs: Signal<HashMap<String, SharedString>>,
 
@@ -386,6 +390,8 @@ pub struct VetraController {
     thumb_slots: Arc<SlotLimiter>,
     pending_thumbs: Rc<RefCell<HashSet<String>>>,
     preview_tracker: Rc<RefCell<SeekPreviewTracker>>,
+    preview_target_x: Rc<RefCell<f32>>,
+    preview_damp_task: Rc<RefCell<Option<Spawned<()>>>>,
     last_save: Rc<RefCell<Instant>>,
     ended_latched: Rc<RefCell<bool>>,
     win_ref: Rc<RefCell<Option<WindowRef>>>,
@@ -443,6 +449,7 @@ impl VetraController {
         let ctrl = Self {
             page: signal(SharedString::from("视频库")),
             scroll_top_tick: signal(0),
+            play_toggle_tick: signal(0),
             query: signal(SharedString::from("")),
             items: signal(initial_items),
             current: signal(None),
@@ -452,6 +459,9 @@ impl VetraController {
             repeat: signal(false),
             fullscreen: signal(false),
             busy: signal(false),
+            manage_mode: signal(false),
+            selected_paths: signal(HashSet::new()),
+            confirm_batch_remove: signal(false),
             player_state: signal(init_mpv),
             thumbs: signal(HashMap::new()),
             preview_visible: signal(false),
@@ -469,6 +479,8 @@ impl VetraController {
             thumb_slots: Arc::new(SlotLimiter::new(2)),
             pending_thumbs: Rc::new(RefCell::new(HashSet::new())),
             preview_tracker: Rc::new(RefCell::new(SeekPreviewTracker::default())),
+            preview_target_x: Rc::new(RefCell::new(0.0)),
+            preview_damp_task: Rc::new(RefCell::new(None)),
             last_save: Rc::new(RefCell::new(Instant::now())),
             ended_latched: Rc::new(RefCell::new(false)),
             win_ref: Rc::new(RefCell::new(Some(win_ref))),
@@ -642,6 +654,7 @@ impl VetraController {
             self.hide_seek_preview();
         }
         if self.page.get_untracked() != target_str {
+            self.exit_manage_mode();
             self.page.set(target_str);
             if target != "正在播放" && target != "设置" && !self.query.get_untracked().is_empty() {
                 self.query.set("".into());
@@ -757,6 +770,41 @@ impl VetraController {
         self.bridge.toggle_play();
     }
 
+    /// Toggles playback from a keyboard shortcut (`Space` / `K`) and pulses
+    /// the Play/Pause button so keyboard control matches mouse click feedback.
+    pub fn toggle_play_from_key(&self) {
+        if self.current.get_untracked().is_none() {
+            return;
+        }
+        self.play_toggle_tick.update(|n| *n = n.wrapping_add(1));
+        self.toggle_play();
+    }
+
+    pub fn stop_playback(&self) {
+        if self.current.get_untracked().is_none() {
+            return;
+        }
+        self.save();
+        self.hide_seek_preview();
+        self.preview_tracker.borrow_mut().reset_all();
+        self.preview_bridge.set_frame(None);
+        *self.ended_latched.borrow_mut() = false;
+        self.bridge.stop();
+        self.player_state.update(|s| {
+            s.loaded = false;
+            s.paused = true;
+            s.ended = false;
+            s.position = 0.0;
+            s.duration = 0.0;
+            s.width = 0;
+            s.height = 0;
+            s.title.clear();
+            s.codec.clear();
+            s.tracks.clear();
+        });
+        self.current.set(None);
+    }
+
     pub fn next(&self, delta: isize) {
         let queue = self.queue.get_untracked();
         let Some(curr) = self.current.get_untracked() else {
@@ -848,6 +896,214 @@ impl VetraController {
             return;
         }
         self.queue.update(|q| q.retain(|p| p != path));
+    }
+
+    pub fn enter_manage_mode(&self) {
+        let page = self.page.get_untracked();
+        if self.filtered_items_untracked(page.as_ref()).is_empty() {
+            return;
+        }
+        self.selected_paths.set(HashSet::new());
+        self.confirm_batch_remove.set(false);
+        self.manage_mode.set(true);
+    }
+
+    pub fn exit_manage_mode(&self) {
+        if self.manage_mode.get_untracked() {
+            self.manage_mode.set(false);
+        }
+        if self.confirm_batch_remove.get_untracked() {
+            self.confirm_batch_remove.set(false);
+        }
+        if !self.selected_paths.get_untracked().is_empty() {
+            self.selected_paths.set(HashSet::new());
+        }
+    }
+
+    pub fn toggle_select(&self, path: &str) {
+        if self.current.get_untracked().as_deref() == Some(path) {
+            return;
+        }
+        self.selected_paths.update(|set| {
+            if !set.remove(path) {
+                set.insert(path.to_owned());
+            }
+        });
+    }
+
+    pub fn selectable_paths_for(&self, page: &str) -> Vec<String> {
+        let curr = self.current.get();
+        self.filtered_items_for(page)
+            .into_iter()
+            .filter(|item| curr.as_deref() != Some(item.path.as_str()))
+            .map(|item| item.path)
+            .collect()
+    }
+
+    pub fn toggle_select_all(&self) {
+        let page = self.page.get_untracked();
+        let curr = self.current.get_untracked();
+        let selectable: Vec<String> = self
+            .filtered_items_untracked(page.as_ref())
+            .into_iter()
+            .filter(|item| curr.as_deref() != Some(item.path.as_str()))
+            .map(|item| item.path)
+            .collect();
+        if selectable.is_empty() {
+            return;
+        }
+        let all_selected = self
+            .selected_paths
+            .with_untracked(|set| selectable.iter().all(|p| set.contains(p)));
+        self.selected_paths.update(|set| {
+            if all_selected {
+                for p in &selectable {
+                    set.remove(p);
+                }
+            } else {
+                for p in selectable {
+                    set.insert(p);
+                }
+            }
+        });
+    }
+
+    pub fn enqueue_selected(&self) {
+        let selected = self.selected_paths.get_untracked();
+        if selected.is_empty() {
+            return;
+        }
+        let page = self.page.get_untracked();
+        let mut ordered: Vec<String> = self
+            .filtered_items_untracked(page.as_ref())
+            .into_iter()
+            .filter(|item| selected.contains(&item.path))
+            .map(|item| item.path)
+            .collect();
+        for path in &selected {
+            if !ordered.contains(path) {
+                ordered.push(path.clone());
+            }
+        }
+        let mut added = 0usize;
+        self.queue.update(|q| {
+            for path in ordered {
+                if !q.iter().any(|existing| existing == &path) {
+                    q.push(path);
+                    added += 1;
+                }
+            }
+        });
+        if added > 0 {
+            ui::toast(Toast::new(format!("已将 {added} 个视频加入播放队列")).info());
+        } else {
+            ui::toast(Toast::new("所选视频已在播放队列中").info());
+        }
+        self.exit_manage_mode();
+    }
+
+    pub fn request_batch_remove(&self) {
+        if !self.selected_paths.get_untracked().is_empty() {
+            self.confirm_batch_remove.set(true);
+        }
+    }
+
+    pub fn remove_from_library(&self, path: &str) {
+        if self.current.get_untracked().as_deref() == Some(path) {
+            ui::toast(Toast::new("正在播放的视频无法移除").info());
+            return;
+        }
+        let targets: HashSet<String> = [path.to_owned()].into();
+        self.remove_paths_from_library(&targets);
+    }
+
+    pub fn remove_selected_from_library(&self) {
+        let curr = self.current.get_untracked();
+        let targets: HashSet<String> = self
+            .selected_paths
+            .get_untracked()
+            .into_iter()
+            .filter(|p| curr.as_deref() != Some(p.as_str()))
+            .collect();
+        self.confirm_batch_remove.set(false);
+        if targets.is_empty() {
+            self.exit_manage_mode();
+            return;
+        }
+        self.remove_paths_from_library(&targets);
+        self.exit_manage_mode();
+    }
+
+    fn remove_paths_from_library(&self, targets: &HashSet<String>) {
+        if targets.is_empty() {
+            return;
+        }
+        let (removed, snapshot, save_res) = {
+            let mut lib = self.library.borrow_mut();
+            let removed = lib.remove_paths(targets);
+            let snapshot = lib.items.clone();
+            let save_res = lib.save();
+            (removed, snapshot, save_res)
+        };
+        if removed.is_empty() {
+            return;
+        }
+        let removed_paths: HashSet<String> = removed.iter().map(|m| m.path.clone()).collect();
+        let removed_thumb_keys: Vec<String> = removed.iter().map(thumbnail_key).collect();
+
+        self.items.set(snapshot);
+        self.queue.update(|q| q.retain(|p| !removed_paths.contains(p)));
+        self.selected_paths
+            .update(|set| set.retain(|p| !removed_paths.contains(p)));
+        self.thumbs.update(|map| {
+            for key in &removed_thumb_keys {
+                map.remove(key);
+            }
+        });
+
+        if let Err(err) = save_res {
+            ui::toast(Toast::new("移除视频失败").description(err).error());
+        } else if removed.len() == 1 {
+            ui::toast(
+                Toast::new("已从媒体库移除")
+                    .description(removed[0].title.clone())
+                    .info(),
+            );
+        } else {
+            ui::toast(Toast::new(format!("已从媒体库移除 {} 个视频", removed.len())).info());
+        }
+
+        if self.manage_mode.get_untracked() {
+            let page = self.page.get_untracked();
+            if self.filtered_items_untracked(page.as_ref()).is_empty() {
+                self.exit_manage_mode();
+            }
+        }
+    }
+
+    fn filtered_items_untracked(&self, page: &str) -> Vec<Media> {
+        let q = self.query.get_untracked().to_lowercase();
+        let mut list: Vec<Media> = self
+            .items
+            .get_untracked()
+            .into_iter()
+            .filter(|item| {
+                if page == "收藏" && !item.favorite {
+                    return false;
+                }
+                if page == "最近播放" && item.last_played.is_none() {
+                    return false;
+                }
+                if !q.is_empty() && !item.title.to_lowercase().contains(&q) {
+                    return false;
+                }
+                true
+            })
+            .collect();
+        if page == "最近播放" {
+            list.sort_by_key(|a| std::cmp::Reverse(a.last_played));
+        }
+        list
     }
 
     pub fn toggle_fullscreen(&self) {
@@ -1237,7 +1493,13 @@ impl VetraController {
         };
 
         let was_visible = self.preview_visible.get_untracked();
-        self.preview_x.set(left);
+        *self.preview_target_x.borrow_mut() = left;
+        if !was_visible || reduce_motion() {
+            self.stop_preview_damping();
+            self.preview_x.set(left);
+        } else {
+            self.ensure_preview_damping();
+        }
         self.preview_y.set(bar_top);
 
         let mut stamp_changed = false;
@@ -1334,7 +1596,46 @@ impl VetraController {
         });
     }
 
+    fn ensure_preview_damping(&self) {
+        if self.preview_damp_task.borrow().is_some() {
+            return;
+        }
+        let preview_x = self.preview_x;
+        let preview_visible = self.preview_visible;
+        let target_rc = Rc::clone(&self.preview_target_x);
+        let task_rc = Rc::clone(&self.preview_damp_task);
+        let mut last_tick = Instant::now();
+        let handle = spawn(async move {
+            loop {
+                timer(Duration::from_millis(16)).await;
+                if !preview_visible.get_untracked() {
+                    break;
+                }
+                let now = Instant::now();
+                let dt = now.duration_since(last_tick).as_secs_f32().min(0.05);
+                last_tick = now;
+                let current = preview_x.get_untracked();
+                let target = *target_rc.borrow();
+                let next = ui::exp_damp(current, target, ui::MOUSE_DAMP_RATE, dt);
+                if (target - next).abs() < 0.25 {
+                    preview_x.set(target);
+                    break;
+                }
+                preview_x.set(next);
+            }
+            *task_rc.borrow_mut() = None;
+        });
+        *self.preview_damp_task.borrow_mut() = Some(handle);
+    }
+
+    fn stop_preview_damping(&self) {
+        if let Some(handle) = self.preview_damp_task.borrow_mut().take() {
+            handle.cancel();
+        }
+    }
+
     pub fn hide_seek_preview(&self) {
+        self.stop_preview_damping();
         if self.preview_visible.get_untracked() {
             self.preview_visible.set(false);
         }

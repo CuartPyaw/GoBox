@@ -280,9 +280,11 @@ fn library_cards_search_favorite_queue_player_and_mini_player() {
 
     app.press("返回媒体库").expect("back to library");
     app.wait_for("text:全部视频").expect("library view");
-    assert!(app.shows("返回播放"), "mini player must appear");
+    app.wait_for("label:返回正在播放")
+        .expect("mini player must appear");
+    assert!(!app.shows("返回播放"), "redundant return button must be removed");
 
-    app.press("text:返回播放")
+    app.press("label:返回正在播放")
         .expect("return from mini player to now playing");
     app.wait_for("text:播放队列")
         .expect("returned to now playing");
@@ -882,15 +884,15 @@ fn depth_page_transitions_keep_library_chrome_fixed_and_settle_cleanly() {
 
     app.press("text:收藏").expect("leave player to favorites");
     app.wait_for("text:我的收藏").expect("favorites visible");
-    app.wait_for("text:返回播放")
+    app.wait_for("label:返回正在播放")
         .expect("mini-player smoothly revealed");
     app.wait(Duration::from_millis(340))
         .expect("settle mini-player reveal and domain depth transition");
     let mini_style = app
         .screen()
-        .view_style("text:返回播放")
-        .expect("mini-player button style")
-        .expect("mini-player button present");
+        .view_style("label:返回正在播放")
+        .expect("mini-player style")
+        .expect("mini-player present");
     assert!(
         mini_style.effective_opacity > 0.98,
         "mini-player should settle to full opacity, got {}",
@@ -923,10 +925,10 @@ fn depth_page_transitions_keep_library_chrome_fixed_and_settle_cleanly() {
     );
 
     // Returning to Now Playing collapses the mini-player cleanly.
-    app.press("text:返回播放").expect("return to now playing");
+    app.press("label:返回正在播放").expect("return to now playing");
     app.wait_for("label:播放队列")
         .expect("player restored from mini-player");
-    app.wait_for_gone("text:返回播放", nsh_testing::WAIT)
+    app.wait_for_gone("label:返回正在播放", nsh_testing::WAIT)
         .expect("mini-player collapsed and unmounted");
 
     set_test_config(None);
@@ -1139,6 +1141,235 @@ fn identical_library_tabs_do_not_jitter_or_remount_video_covers() {
         "cards returning from Settings should settle to full opacity, got {}",
         restored_style.effective_opacity
     );
+
+    set_test_config(None);
+}
+
+#[test]
+fn manage_mode_and_card_delete_respect_playing_protection_and_confirm_batch() {
+    let _guard = UI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // Create 4 real files on disk so we can assert removal never touches local disk files.
+    let mut files = Vec::new();
+    let mut items = Vec::new();
+    let now = Utc::now();
+    for (idx, title) in ["星际穿越", "千与千寻", "银翼杀手", "盗梦空间"].iter().enumerate() {
+        let p = dir.path().join(format!("{title}.mp4"));
+        fs::write(&p, b"fake video bytes").expect("write dummy video");
+        let path_str = p.to_string_lossy().into_owned();
+        files.push(p);
+        items.push(Media {
+            path: path_str,
+            title: (*title).into(),
+            size: (idx as i64 + 1) * 10_000_000,
+            modified: now,
+            position: 0.0,
+            duration: 120.0,
+            last_played: None,
+            favorite: idx == 0,
+        });
+    }
+
+    let mut lib = Library::load(dir.path().join("library.json")).expect("load empty");
+    lib.items = items;
+    lib.save().expect("seed library");
+
+    let mut app = start_headless(LaunchConfig {
+        data_dir: dir.path().to_path_buf(),
+        initial_paths: Vec::new(),
+        silent: true,
+        enable_mpv: false,
+    });
+
+    app.wait_for("text:4 个本地视频").expect("seeded library");
+
+    // 1. Header ordering: [search] < [管理] < [添加文件夹] < [打开视频] on the same row.
+    let search_x = app
+        .screen()
+        .layout("id:search-video")
+        .expect("search layout")
+        .expect("search present")
+        .bounds
+        .origin
+        .x
+        .0;
+    let manage_bounds = app
+        .screen()
+        .layout("id:manage-videos-btn")
+        .expect("manage layout")
+        .expect("manage present")
+        .bounds;
+    let folder_x = app
+        .screen()
+        .layout("id:add-folder-btn")
+        .expect("folder layout")
+        .expect("folder present")
+        .bounds
+        .origin
+        .x
+        .0;
+    assert!(
+        search_x < manage_bounds.origin.x.0 && manage_bounds.origin.x.0 < folder_x,
+        "管理 should sit between search ({search_x}) and add-folder ({folder_x}), got {}",
+        manage_bounds.origin.x.0
+    );
+    assert!(
+        (manage_bounds.size.height.0 - 32.0).abs() < 1.0,
+        "管理 button should be 32px tall, got {}",
+        manage_bounds.size.height.0
+    );
+
+    // 2. Card delete button sits to the right of 加入队列 on the same row.
+    let queue_bounds = app
+        .screen()
+        .layout("label:加入队列 盗梦空间")
+        .expect("queue btn layout")
+        .expect("queue btn present")
+        .bounds;
+    let del_bounds = app
+        .screen()
+        .layout("label:删除 盗梦空间")
+        .expect("delete btn layout")
+        .expect("delete btn present")
+        .bounds;
+    assert!(
+        del_bounds.origin.x.0 > queue_bounds.origin.x.0
+            && (del_bounds.origin.y.0 - queue_bounds.origin.y.0).abs() < 1.0,
+        "card delete button should sit immediately to the right of 加入队列"
+    );
+
+    // 3. Single-card delete removes immediately from library without deleting local file.
+    app.press("label:删除 盗梦空间").expect("delete single card");
+    app.wait_for_gone("label:播放 盗梦空间", nsh_testing::WAIT)
+        .expect("deleted card removed");
+    app.wait_for("text:3 个本地视频")
+        .expect("count decremented to 3");
+    app.wait_for("text:已从媒体库移除")
+        .expect("single delete toast shown");
+    assert!(files[3].exists(), "local disk file must remain intact");
+
+    // 4. Enter manage mode, click two individual cards to select, and batch enqueue them.
+    app.press("id:manage-videos-btn").expect("enter manage mode");
+    app.wait_for("id:manage-select-all-btn")
+        .expect("manage bar shown");
+    app.wait_for("text:已选 0 项").expect("zero selected initially");
+    app.press("label:选择 千与千寻").expect("select card 1");
+    app.press("label:选择 银翼杀手").expect("select card 2");
+    app.wait_for("text:已选 2 项").expect("2 items selected via cards");
+    app.press("id:manage-enqueue-btn").expect("batch enqueue");
+    app.wait_for("id:manage-videos-btn")
+        .expect("manage mode exits after batch enqueue");
+    app.wait_for("text:已将 2 个视频加入播放队列")
+        .expect("batch enqueue toast");
+
+    // 5. Start playing 星际穿越: Space toggles playback and triggers the button press animation.
+    app.press("播放 星际穿越").expect("play interstellar");
+    app.wait_for("label:播放队列").expect("entered player");
+    app.wait_for("label:暂停").expect("transport pause button shown");
+
+    let space_recording = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let space_scale_anims = std::sync::Arc::new(Mutex::new(0usize));
+    let rec_flag = std::sync::Arc::clone(&space_recording);
+    let scale_cnt = std::sync::Arc::clone(&space_scale_anims);
+    app.observe(move |_step, batch| {
+        if !rec_flag.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        for item in &batch.items {
+            if matches!(
+                item,
+                nsh_core::MountItem::Animation(
+                    nsh_core::animation::AnimationOp::Start { .. }
+                        | nsh_core::animation::AnimationOp::StartComposite { .. }
+                )
+            ) {
+                *scale_cnt.lock().unwrap() += 1;
+            }
+        }
+    });
+
+    space_recording.store(true, std::sync::atomic::Ordering::Relaxed);
+    app.press_key("space").expect("press space to pause");
+    app.wait_for("label:播放").expect("space paused playback");
+    space_recording.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        *space_scale_anims.lock().unwrap() >= 1,
+        "pressing Space must trigger the Play/Pause button press motion animation"
+    );
+    let settled_style = app
+        .screen()
+        .view_style("label:播放")
+        .expect("read settled play button style")
+        .expect("play button still present");
+    assert!(
+        settled_style
+            .background_color
+            .is_none_or(|c| (c & 0xff) == 0),
+        "play button background should return to transparent after press flash, got {:?}",
+        settled_style.background_color
+    );
+    app.press("返回媒体库").expect("back to library");
+    app.wait_for("text:3 个本地视频").expect("back in library");
+    assert!(
+        app.press("label:删除 星际穿越").is_err(),
+        "currently playing video delete button must be disabled"
+    );
+    assert!(app.shows("星际穿越"), "playing video remains in library");
+
+    // 6. Re-enter manage mode -> 全选 excludes the currently playing video (selects 2 of 3).
+    app.press("id:manage-videos-btn")
+        .expect("re-enter manage mode");
+    app.wait_for("id:manage-select-all-btn")
+        .expect("manage bar shown again");
+    app.press("id:manage-select-all-btn")
+        .expect("select all selectable");
+    app.wait_for("text:已选 2 项")
+        .expect("select-all excludes currently playing video");
+    assert!(app.shows("取消全选"), "select-all label toggles to 取消全选");
+
+    // Click 移除 -> cancel confirm keeps items -> confirm removes them.
+    app.press("id:manage-remove-btn")
+        .expect("open batch remove confirm");
+    app.wait_for("text:从媒体库移除 2 个视频？")
+        .expect("confirm dialog shown");
+    app.press("text:取消").expect("cancel batch remove");
+    app.wait_for_gone("text:从媒体库移除 2 个视频？", nsh_testing::WAIT)
+        .expect("confirm dialog closed");
+    assert!(app.shows("千与千寻") && app.shows("银翼杀手"));
+
+    // Confirm batch remove this time.
+    app.press("id:manage-remove-btn")
+        .expect("re-open batch remove confirm");
+    app.wait_for("text:确认移除").expect("confirm action visible");
+    app.press("text:确认移除").expect("confirm batch remove");
+    app.wait_for_gone("label:播放 千与千寻", nsh_testing::WAIT)
+        .expect("selected item 1 removed");
+    app.wait_for_gone("label:播放 银翼杀手", nsh_testing::WAIT)
+        .expect("selected item 2 removed");
+    app.wait_for("text:1 个本地视频")
+        .expect("only playing video remains in library");
+    app.wait_for("id:manage-videos-btn")
+        .expect("exited manage mode after batch remove");
+
+    // 7. Close playback via the mini-player × button -> mini-player collapses and
+    //    the previously playing video can now be removed.
+    app.wait_for("id:mini-player-close")
+        .expect("mini-player close button visible");
+    app.press("id:mini-player-close")
+        .expect("close playback from mini-player");
+    app.wait_for_gone("id:mini-player-close", nsh_testing::WAIT)
+        .expect("mini-player collapsed after stopping playback");
+    app.wait_for_gone("label:返回正在播放", nsh_testing::WAIT)
+        .expect("mini-player body unmounted");
+
+    // All local disk files remain untouched; library.json persisted only 星际穿越.
+    for path in &files {
+        assert!(path.exists(), "local file {} must never be deleted", path.display());
+    }
+    let reloaded = Library::load(dir.path().join("library.json")).expect("reload library");
+    assert_eq!(reloaded.items.len(), 1);
+    assert_eq!(reloaded.items[0].title, "星际穿越");
 
     set_test_config(None);
 }

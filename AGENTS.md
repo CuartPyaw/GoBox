@@ -8,6 +8,8 @@ Read `GLOSSARY.md` before writing UI copy, docs, or preview code (`进度悬浮�
 
 ## Vetra UI & Motion Conventions (`src/ui.rs`)
 
+Read [DESIGN.md](DESIGN.md) before changing UI visuals, colors, controls, typography, materials, or motion.
+
 - **Scroll containers**: Use `ui::smooth_scroll()` (or `ui::smooth_scroll_with_back_to_top(...)` for long main pages) so every scrollable area enables native desktop `smooth_wheel(true)`. Wire repeated clicks on the active sidebar item via `ctrl.scroll_top_tick` + `ui::bind_scroll_to_top(...)`.
 - **Panel & navigation animations**: Reuse `ui::horizontal_reveal` (horizontal width reveal; `nsh_base::collapsible` is vertical-only), `ui::bind_stagger_reveal`, `ui::sidebar` / `ui::sidebar_section` / `ui::sidebar_item`, and `ui::apply_spring_ease`.
 - **Reduced motion & video view**: Pass `!reduce_motion()` to programmatic `scroll_to` / `reveal` and layout transitions, and snap `page_motion` immediately when entering `"正在播放"`.

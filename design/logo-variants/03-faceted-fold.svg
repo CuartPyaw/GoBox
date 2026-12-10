@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <clipPath id="tile"><path d="M156 20H356C438 20 492 74 492 156V356C492 438 438 492 356 492H156C74 492 20 438 20 356V156C20 74 74 20 156 20Z"/></clipPath>
+    <clipPath id="glass"><path d="M96 120H200L256 256L312 120H416L256 404Z"/></clipPath>
+    <linearGradient id="bg" x1="60" y1="20" x2="452" y2="492" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#14233f"/>
+      <stop offset=".5" stop-color="#08101f"/>
+      <stop offset="1" stop-color="#03060d"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="120" cy="80" r="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5ac8fa" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#5ac8fa" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="80" y1="20" x2="432" y2="492" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#eef9ff" stop-opacity=".45"/>
+      <stop offset=".45" stop-color="#ffffff" stop-opacity=".06"/>
+      <stop offset="1" stop-color="#7dd3fc" stop-opacity=".25"/>
+    </linearGradient>
+    <linearGradient id="lit" x1="110" y1="120" x2="190" y2="262" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#effcff" stop-opacity=".82"/>
+      <stop offset="1" stop-color="#5ac8fa" stop-opacity=".56"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="256" y1="256" x2="300" y2="404" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#e6faff" stop-opacity=".78"/>
+      <stop offset="1" stop-color="#5ac8fa" stop-opacity=".56"/>
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#tile)">
+    <rect x="20" y="20" width="472" height="472" fill="url(#bg)"/>
+    <rect x="20" y="20" width="472" height="472" fill="url(#glow)"/>
+    <path d="M20 330L492 190V236L20 376Z" fill="#9fdcff" fill-opacity=".05"/>
+
+    <!-- facets, lit from the top left -->
+    <path d="M96 120H200L176 262Z" fill="url(#lit)"/>
+    <path d="M200 120L256 256L176 262Z" fill="#3aa8f5" fill-opacity=".54"/>
+    <path d="M176 262L256 256V404Z" fill="#0a5fd0" fill-opacity=".58"/>
+    <path d="M312 120H416L336 262Z" fill="#7fd8ff" fill-opacity=".6"/>
+    <path d="M312 120L336 262L256 256Z" fill="#1a78ea" fill-opacity=".52"/>
+    <path d="M256 256L336 262L256 404Z" fill="url(#fold)"/>
+
+    <g clip-path="url(#glass)">
+      <path d="M20 352L492 212V258L20 398Z" fill="#d6f4ff" fill-opacity=".14"/>
+    </g>
+
+    <g fill="none" stroke-linejoin="round">
+      <path d="M200 120L176 262L256 256L336 262L312 120M256 256V404" stroke="#ffffff" stroke-opacity=".34" stroke-width="1.3"/>
+      <path d="M96 120H200L256 256L312 120H416L256 404Z" stroke="#ffffff" stroke-opacity=".4" stroke-width="1.8"/>
+      <path d="M96 120H200M312 120H416" stroke="#ffffff" stroke-opacity=".85" stroke-width="2.4" stroke-linecap="round"/>
+      <path d="M256 256V404" stroke="#ffffff" stroke-opacity=".6" stroke-width="1.6"/>
+    </g>
+  </g>
+  <path d="M156 21.25H356C437.3 21.25 490.75 74.7 490.75 156V356C490.75 437.3 437.3 490.75 356 490.75H156C74.7 490.75 21.25 437.3 21.25 356V156C21.25 74.7 74.7 21.25 156 21.25Z" fill="none" stroke="url(#rim)" stroke-width="2.5"/>
+</svg>

@@ -29,6 +29,7 @@ enum PlayerCmd {
         path: String,
         position: f64,
     },
+    Stop,
     TogglePlay,
     Seek(f64),
     SeekRelative(f64),
@@ -158,6 +159,30 @@ impl PlayerBridge {
             path: path.into(),
             position,
         });
+    }
+
+    pub fn stop(&self) {
+        if let Ok(mut frame) = self.shared.latest_frame.lock() {
+            *frame = None;
+        }
+        if let Ok(mut played) = self.shared.played_frames.lock() {
+            played.clear();
+        }
+        if let Ok(mut snap) = self.shared.snapshot.lock() {
+            snap.state.loaded = false;
+            snap.state.paused = true;
+            snap.state.ended = false;
+            snap.state.position = 0.0;
+            snap.state.duration = 0.0;
+            snap.state.width = 0;
+            snap.state.height = 0;
+            snap.state.title.clear();
+            snap.state.codec.clear();
+            snap.state.tracks.clear();
+            snap.seq = snap.seq.wrapping_add(1);
+        }
+        self.notify_frame_listener();
+        self.send(PlayerCmd::Stop);
     }
 
     pub fn toggle_play(&self) {
@@ -485,6 +510,24 @@ fn run_player_actor(
                     }
                     last_captured_sec = None;
                     let res = player.open(&path, position);
+                    record_err(&shared, res);
+                }
+                PlayerCmd::Stop => {
+                    if let Ok(mut played) = shared.played_frames.lock() {
+                        played.clear();
+                    }
+                    last_captured_sec = None;
+                    let res = player.command(&["stop"]);
+                    player.state.loaded = false;
+                    player.state.paused = true;
+                    player.state.ended = false;
+                    player.state.position = 0.0;
+                    player.state.duration = 0.0;
+                    player.state.width = 0;
+                    player.state.height = 0;
+                    player.state.title.clear();
+                    player.state.codec.clear();
+                    player.state.tracks.clear();
                     record_err(&shared, res);
                 }
                 PlayerCmd::TogglePlay => {

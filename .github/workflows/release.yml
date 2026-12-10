@@ -165,6 +165,9 @@ jobs:
 
           test -f /usr/share/icons/hicolor/scalable/apps/vetra.svg
           test -f /usr/share/icons/hicolor/512x512/apps/vetra.png
+          for s in 16 24 32 48 64 128 256; do
+            test -f "/usr/share/icons/hicolor/${s}x${s}/apps/vetra.png"
+          done
           test -f /usr/share/licenses/vetra/LICENSE
 
           if ldd /usr/bin/vetra | grep -q "not found"; then
